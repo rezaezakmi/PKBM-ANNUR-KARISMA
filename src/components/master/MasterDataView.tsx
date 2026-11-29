@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   ArrowDownUp,
   BookOpenCheck,
+  Camera,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -11,8 +12,11 @@ import {
   GraduationCap,
   KeyRound,
   Layers,
+  Loader2,
+  Lock,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Trash2,
   Upload,
@@ -50,6 +54,7 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { MasterEntityModal, MasterTabType } from './MasterEntityModal';
 import { StudentImportPreviewModal } from './StudentImportPreviewModal';
 import { BulkStudentAccountModal } from '../accounts/BulkStudentAccountModal';
+import { ProfilePhotoModal } from '../profile/ProfilePhotoModal';
 import { getStaggerItemProps, useAdaptiveMotion } from '../../config/animations';
 
 interface MasterDataViewProps {
@@ -87,6 +92,7 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     applyCanonicalCipanasSpreadsheetData,
     syncKurikulumMerdekaSubjects,
     autoDistributeTeachersAllClasses,
+    updateOwnStudentProfile,
   } = useData();
   const { showToast } = useToast();
   const motionProfile = useAdaptiveMotion();
@@ -106,6 +112,27 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
   const [bulkMoving, setBulkMoving] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [showStudentPhotoModal, setShowStudentPhotoModal] = useState(false);
+  const [editingOwnProfile, setEditingOwnProfile] = useState(false);
+  const [savingOwnProfile, setSavingOwnProfile] = useState(false);
+  const [ownProfileError, setOwnProfileError] = useState<string | null>(null);
+  const [ownProfileForm, setOwnProfileForm] = useState<{
+    fullName: string;
+    nisn: string;
+    gender: 'L' | 'P';
+    guardianName: string;
+    email: string;
+    phone: string;
+    address: string;
+  }>({
+    fullName: '',
+    nisn: '',
+    gender: 'L',
+    guardianName: '',
+    email: '',
+    phone: '',
+    address: '',
+  });
   const [editingItem, setEditingItem] = useState<unknown | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; label: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -712,13 +739,13 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
       title: effectiveRole === 'murid' ? 'Data Induk Warga Belajar Anda' : 'Data Master Murid',
       subtitle:
         effectiveRole === 'murid'
-          ? 'Informasi resmi kepesertaan Anda pada PKBM Annur Karisma'
+          ? `Informasi resmi kepesertaan Anda pada ${schoolSettings.schoolName}`
           : 'Kelola biodata warga belajar Paket A, Paket B, dan Paket C',
       addLabel: 'Tambah Murid',
     },
     teachers: {
       title: 'Data Master Guru & Tutor',
-      subtitle: 'Daftar pendidik dan tutor aktif PKBM Annur Karisma',
+      subtitle: `Daftar pendidik dan tutor aktif ${schoolSettings.schoolName}`,
       addLabel: 'Tambah Guru',
     },
     subjects: {
@@ -883,14 +910,79 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
     }
   };
 
-  // Dedicated Clean Personal Card View for Murid on 'students' route
+  // Dedicated Clean Personal Card View for Murid on 'students' route (with Self-Edit Data Diri)
   if (effectiveRole === 'murid' && entityType === 'students' && currentStudent) {
+    const handleStartOwnEdit = () => {
+      setOwnProfileForm({
+        fullName: currentStudent.fullName || '',
+        nisn: currentStudent.nisn || '',
+        gender: currentStudent.gender === 'P' ? 'P' : 'L',
+        guardianName: currentStudent.guardianName || '',
+        email: currentStudent.email || '',
+        phone: currentStudent.phone || '',
+        address: currentStudent.address || '',
+      });
+      setOwnProfileError(null);
+      setEditingOwnProfile(true);
+    };
+
+    const handleSubmitOwnEdit = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmedName = ownProfileForm.fullName.trim();
+      if (!trimmedName) {
+        setOwnProfileError('Nama lengkap tidak boleh kosong.');
+        return;
+      }
+      if (ownProfileForm.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownProfileForm.email.trim())) {
+        setOwnProfileError('Format alamat email tidak valid.');
+        return;
+      }
+
+      setSavingOwnProfile(true);
+      setOwnProfileError(null);
+      try {
+        await updateOwnStudentProfile(currentStudent.id, {
+          fullName: trimmedName,
+          nisn: ownProfileForm.nisn.trim(),
+          gender: ownProfileForm.gender,
+          guardianName: ownProfileForm.guardianName.trim(),
+          email: ownProfileForm.email.trim(),
+          phone: ownProfileForm.phone.trim(),
+          address: ownProfileForm.address.trim(),
+        });
+        setEditingOwnProfile(false);
+        showToast('Data diri Anda berhasil diperbarui', 'success');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal menyimpan perubahan data diri.';
+        setOwnProfileError(msg);
+        showToast(msg, 'error');
+      } finally {
+        setSavingOwnProfile(false);
+      }
+    };
+
     return (
       <div className="space-y-6">
         <div className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-4">
-              <InitialAvatar name={currentStudent.fullName} size="lg" />
+              <div className="relative shrink-0">
+                <InitialAvatar
+                  name={currentStudent.fullName}
+                  src={profile?.avatarUrl}
+                  size="xl"
+                  className="ring-2 ring-emerald-500/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowStudentPhotoModal(true)}
+                  title="Unggah / ganti foto profil"
+                  aria-label="Unggah atau ganti foto profil"
+                  className="absolute -bottom-1 -right-1 w-8 h-8 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white shadow-md flex items-center justify-center transition-transform active:scale-95"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+              </div>
               <div>
                 <h2 className="font-display font-extrabold text-xl text-slate-900 dark:text-white">
                   {currentStudent.fullName}
@@ -901,48 +993,264 @@ export const MasterDataView: React.FC<MasterDataViewProps> = ({
                 </p>
               </div>
             </div>
-            <StatusBadge status={currentStudent.status} />
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!editingOwnProfile && (
+                <button
+                  type="button"
+                  onClick={handleStartOwnEdit}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-sm transition-colors"
+                >
+                  <Edit3 className="w-4 h-4 shrink-0" />
+                  <span>Edit Data Diri</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowStudentPhotoModal(true)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>{profile?.avatarUrl ? 'Ganti Foto Profil' : 'Unggah Foto Profil'}</span>
+              </button>
+              <StatusBadge status={currentStudent.status} />
+            </div>
           </div>
 
-          <dl className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 text-sm">
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">NISN</dt>
-              <dd className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.nisn || '-'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Jenis Kelamin</dt>
-              <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.gender === 'L' ? 'Laki-laki' : 'Perempuan'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Orang Tua / Wali</dt>
-              <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.guardianName || '-'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Email Terdaftar</dt>
-              <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.email || '-'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Nomor Telepon</dt>
-              <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.phone || '-'}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Alamat</dt>
-              <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
-                {currentStudent.address || '-'}
-              </dd>
-            </div>
-          </dl>
+          {editingOwnProfile ? (
+            <form onSubmit={handleSubmitOwnEdit} className="mt-6 space-y-5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 px-4 py-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                <Lock className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 mt-0.5" />
+                <span>
+                  Data akademik resmi (<strong>NIS {currentStudent.nis}</strong> ·{' '}
+                  <strong>{currentStudent.paket}</strong> ·{' '}
+                  <strong>{currentStudent.className}</strong> · Status{' '}
+                  <strong>{currentStudent.status}</strong>) dikelola oleh Admin PKBM. Anda dapat memperbarui biodata pribadi Anda di bawah ini.
+                </span>
+              </div>
+
+              {ownProfileError && (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs font-medium text-rose-800 dark:text-rose-200">
+                  {ownProfileError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                  <label
+                    htmlFor="student-own-fullname"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Nama Lengkap <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="student-own-fullname"
+                    type="text"
+                    required
+                    maxLength={120}
+                    value={ownProfileForm.fullName}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, fullName: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-own-nisn"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    NISN
+                  </label>
+                  <input
+                    id="student-own-nisn"
+                    type="text"
+                    maxLength={32}
+                    placeholder="Contoh: 0081234567"
+                    value={ownProfileForm.nisn}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, nisn: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-own-gender"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Jenis Kelamin
+                  </label>
+                  <select
+                    id="student-own-gender"
+                    value={ownProfileForm.gender}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({
+                        ...prev,
+                        gender: e.target.value === 'P' ? 'P' : 'L',
+                      }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  >
+                    <option value="L">Laki-laki</option>
+                    <option value="P">Perempuan</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-own-guardian"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Nama Orang Tua / Wali
+                  </label>
+                  <input
+                    id="student-own-guardian"
+                    type="text"
+                    maxLength={120}
+                    placeholder="Nama lengkap orang tua/wali"
+                    value={ownProfileForm.guardianName}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, guardianName: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-own-email"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Email Aktif
+                  </label>
+                  <input
+                    id="student-own-email"
+                    type="email"
+                    maxLength={120}
+                    placeholder="nama@email.com"
+                    value={ownProfileForm.email}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, email: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-own-phone"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Nomor Telepon / WhatsApp
+                  </label>
+                  <input
+                    id="student-own-phone"
+                    type="tel"
+                    maxLength={40}
+                    placeholder="08xxxxxxxxxx"
+                    value={ownProfileForm.phone}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, phone: e.target.value }))
+                    }
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label
+                    htmlFor="student-own-address"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                  >
+                    Alamat Lengkap
+                  </label>
+                  <textarea
+                    id="student-own-address"
+                    rows={3}
+                    maxLength={300}
+                    placeholder="Alamat tempat tinggal saat ini (Kampung/Jalan, RT/RW, Desa, Kecamatan)"
+                    value={ownProfileForm.address}
+                    onChange={(e) =>
+                      setOwnProfileForm((prev) => ({ ...prev, address: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={savingOwnProfile}
+                  onClick={() => {
+                    setEditingOwnProfile(false);
+                    setOwnProfileError(null);
+                  }}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingOwnProfile}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shadow-sm disabled:opacity-60 inline-flex items-center gap-2 transition-colors"
+                >
+                  {savingOwnProfile ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                  <span>{savingOwnProfile ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <dl className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 text-sm">
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">NISN</dt>
+                <dd className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.nisn || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Jenis Kelamin</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.gender === 'L' ? 'Laki-laki' : 'Perempuan'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Orang Tua / Wali</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.guardianName || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Email Terdaftar</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.email || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Nomor Telepon</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.phone || '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Alamat</dt>
+                <dd className="mt-1 font-semibold text-slate-900 dark:text-slate-100">
+                  {currentStudent.address || '-'}
+                </dd>
+              </div>
+            </dl>
+          )}
         </div>
+
+        <ProfilePhotoModal
+          isOpen={showStudentPhotoModal}
+          onClose={() => setShowStudentPhotoModal(false)}
+        />
       </div>
     );
   }

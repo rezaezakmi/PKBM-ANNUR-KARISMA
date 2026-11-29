@@ -58,6 +58,17 @@
           "type": "string",
           "maxLength": 120000
         },
+        "pendingActivation": {
+          "type": "boolean"
+        },
+        "activationToken": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "previousPendingUid": {
+          "type": "string",
+          "maxLength": 128
+        },
         "lastLoginAt": {
           "type": "string",
           "format": "date-time"
@@ -93,12 +104,85 @@
           "format": "email",
           "maxLength": 160
         },
+        "pendingUid": {
+          "type": "string",
+          "maxLength": 128
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["username", "internalEmail", "updatedAt"]
+    },
+    "PendingActivation": {
+      "title": "PendingActivation",
+      "description": "Token aktivasi akun satu kali (PBKDF2-SHA256 64-hex) yang dibuat Admin untuk aktivasi Just-In-Time saat pengguna login pertama kali.",
+      "type": "object",
+      "properties": {
+        "pendingUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9._\\-]+$"
+        },
+        "internalEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "kepala_pkbm", "guru", "murid"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Aktif", "Nonaktif"]
+        },
+        "authVersion": {
+          "type": "number"
+        },
+        "nis": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "linkedEntityId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "classLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["pendingUid", "username", "internalEmail", "name", "role", "status", "authVersion", "createdBy", "createdAt", "updatedAt"]
     },
     "SystemSetupConfig": {
       "title": "SystemSetupConfig",
@@ -1006,6 +1090,169 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["slotIndex", "title", "caption", "paketLabel", "imageUrl", "updatedBy", "updatedAt"]
+    },
+    "IssuedDocument": {
+      "title": "IssuedDocument",
+      "description": "Arsip database surat dan dokumen resmi A4 yang telah dibuat, diedit, atau diterbitkan lembaga.",
+      "type": "object",
+      "properties": {
+        "templateId": { "type": "string", "enum": ["surat_aktif", "daftar_rombel", "surat_tugas", "biodata_murid", "lainnya"] },
+        "documentTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "documentNumber": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "dateLabel": { "type": "string", "maxLength": 80 },
+        "recipientName": { "type": "string", "maxLength": 160 },
+        "recipientMeta": { "type": "string", "maxLength": 200 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "includeStudentData": { "type": "boolean" },
+        "kopLineStyle": { "type": "string", "enum": ["classic_double", "modern_accent", "single_bold", "double_slim", "none"] },
+        "signatureScale": { "type": "number" },
+        "openingText": { "type": "string", "maxLength": 2500 },
+        "bodyText": { "type": "string", "maxLength": 20000 },
+        "closingText": { "type": "string", "maxLength": 2500 },
+        "teacherLabel": { "type": "string", "maxLength": 120 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "teacherNip": { "type": "string", "maxLength": 40 },
+        "headmasterTitle": { "type": "string", "maxLength": 160 },
+        "headmasterName": { "type": "string", "maxLength": 120 },
+        "headmasterNip": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Terbit", "Draft"] },
+        "issuedByName": { "type": "string", "maxLength": 120 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "accessUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "templateId", "documentTitle", "documentNumber", "city", "dateLabel",
+        "recipientName", "recipientMeta", "studentId", "classId", "teacherId",
+        "includeStudentData", "kopLineStyle", "signatureScale",
+        "openingText", "bodyText", "closingText",
+        "teacherLabel", "teacherName", "teacherNip",
+        "headmasterTitle", "headmasterName", "headmasterNip",
+        "status", "issuedByName", "ownerUid", "accessUids", "createdAt", "updatedAt"
+      ]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Pesan instan (chat) antara guru/tutor/admin dan warga belajar terkait materi pembelajaran atau ujian yang sedang berlangsung.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string", "enum": ["admin", "kepala_pkbm", "guru", "murid"] },
+        "recipientUid": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "recipientRole": { "type": "string", "enum": ["admin", "kepala_pkbm", "guru", "murid"] },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "studentId": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "className": { "type": "string" },
+        "paket": { "type": "string", "enum": ["Paket A", "Paket B", "Paket C"] },
+        "topic": { "type": "string", "enum": ["Materi Pembelajaran", "Ujian Berlangsung", "Tugas", "Umum"] },
+        "contextTitle": { "type": "string" },
+        "message": { "type": "string" },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "threadId", "senderUid", "senderName", "senderRole",
+        "recipientUid", "recipientName", "recipientRole", "participantUids",
+        "studentId", "teacherId", "className", "paket", "topic", "contextTitle",
+        "message", "isRead", "createdAt", "updatedAt"
+      ]
+    },
+    "MonthlyActivityProgressLog": {
+      "title": "MonthlyActivityProgressLog",
+      "description": "Catatan progres aktivitas bulanan warga belajar oleh guru/tutor dengan dukungan penyimpanan lokal IndexedDB offline-first.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "minLength": 7, "maxLength": 7 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentUid": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "studentNis": { "type": "string", "maxLength": 32 },
+        "paket": { "type": "string", "enum": ["Paket A", "Paket B", "Paket C"] },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 80 },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Progres Akademik", "Kehadiran & Disiplin", "Pendampingan Khusus", "Capaian Proyek"] },
+        "progressPercent": { "type": "number" },
+        "summaryNote": { "type": "string", "minLength": 3, "maxLength": 3000 },
+        "followUpPlan": { "type": "string", "maxLength": 1500 },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accessUids": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "monthKey", "studentId", "studentUid", "studentName", "studentNis",
+        "paket", "classId", "className", "subjectName", "category",
+        "progressPercent", "summaryNote", "followUpPlan", "teacherId",
+        "teacherName", "ownerUid", "accessUids", "createdAt", "updatedAt"
+      ]
+    },
+    "BackupLog": {
+      "title": "BackupLog",
+      "description": "Catatan audit riwayat pembuatan backup dan restore data sekolah per lembaga (khusus Admin).",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["backup_download", "snapshot_local", "restore_missing", "restore_overwrite"]
+        },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "institutionId": { "type": "string", "enum": ["annur_karisma", "an_naila"] },
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "totalDocuments": { "type": "number" },
+        "collectionsCount": { "type": "number" },
+        "checksumSha256": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "summaryNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "action", "actorUid", "actorName", "institutionId", "schoolName",
+        "fileName", "totalDocuments", "collectionsCount", "checksumSha256",
+        "summaryNote", "createdAt"
+      ]
+    },
+    "AttendanceCheckin": {
+      "title": "AttendanceCheckin",
+      "description": "Catatan presensi mandiri warga belajar via QR Code atau opsi absensi manual cadangan saat kamera bermasalah.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "minLength": 10, "maxLength": 10 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentNis": { "type": "string", "maxLength": 32 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Hadir", "Izin", "Sakit"] },
+        "method": { "type": "string", "enum": ["qr_scan", "manual_fallback"] },
+        "sessionCode": { "type": "string", "maxLength": 24 },
+        "cameraIssueReason": { "type": "string", "maxLength": 160 },
+        "note": { "type": "string", "maxLength": 300 },
+        "verifiedByTeacher": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "date", "classId", "className", "subjectId", "subjectName",
+        "studentId", "studentUid", "studentNis", "studentName",
+        "status", "method", "sessionCode", "cameraIssueReason",
+        "note", "verifiedByTeacher", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1023,7 +1270,7 @@
     },
     "/system_config/{configId}": {
       "schema": { "$ref": "#/entities/SystemSetupConfig" },
-      "description": "Konfigurasi kunci setup admin pertama."
+      "description": "Konfigurasi kunci setup admin pertama per lembaga (auth_setup untuk PKBM ANNUR KARISMA dan auth_setup_an_naila untuk PKBM AN-NAILA)."
     },
     "/school_settings/{settingId}": {
       "schema": { "$ref": "#/entities/SchoolSettings" },
@@ -1069,6 +1316,10 @@
       "schema": { "$ref": "#/entities/TeachingDocument" },
       "description": "Koleksi riwayat perangkat ajar Kurikulum Merdeka yang tersimpan."
     },
+    "/issued_documents/{docId}": {
+      "schema": { "$ref": "#/entities/IssuedDocument" },
+      "description": "Koleksi database penyimpanan arsip surat dan dokumen resmi A4 yang sudah diterbitkan PKBM ANNUR KARISMA."
+    },
     "/question_bank/{questionId}": {
       "schema": { "$ref": "#/entities/QuestionBankItem" },
       "description": "Koleksi Bank Soal PKBM lintas mata pelajaran dan level kognitif."
@@ -1112,6 +1363,150 @@
     "/online_class_comments/{commentId}": {
       "schema": { "$ref": "#/entities/OnlineClassComment" },
       "description": "Koleksi forum diskusi dan tanya jawab tutor pada kelas online."
+    },
+    "/direct_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Koleksi pesan instan (chat) langsung antara guru dan warga belajar PKBM ANNUR KARISMA."
+    },
+    "/monthly_progress_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MonthlyActivityProgressLog" },
+      "description": "Koleksi catatan progres laporan aktivitas bulanan guru (offline-first IndexedDB + sinkron Firestore) untuk PKBM ANNUR KARISMA."
+    },
+    "/pending_activations/{claimToken}": {
+      "schema": { "$ref": "#/entities/PendingActivation" },
+      "description": "Koleksi token aktivasi satu kali untuk pembuatan akun massal instan PKBM ANNUR KARISMA tanpa batas rate-limit Firebase Auth."
+    },
+    "/backup_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BackupLog" },
+      "description": "Riwayat audit backup & restore data sekolah khusus Admin PKBM ANNUR KARISMA."
+    },
+    "/attendance_checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/AttendanceCheckin" },
+      "description": "Catatan check-in presensi mandiri QR & absensi manual cadangan kamera untuk PKBM ANNUR KARISMA."
+    },
+    "/institutions/an_naila/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna, status aktif/nonaktif, dan tautan entitas SIAKAD terisolasi untuk PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/account_lookups/{username}": {
+      "schema": { "$ref": "#/entities/AccountLookup" },
+      "description": "Pemetaan minimal username ke email internal untuk login PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/pending_activations/{claimToken}": {
+      "schema": { "$ref": "#/entities/PendingActivation" },
+      "description": "Koleksi token aktivasi satu kali untuk pembuatan akun massal instan PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/login_card_credentials/{cardId}": {
+      "schema": { "$ref": "#/entities/LoginCardCredential" },
+      "description": "Penyimpanan khusus Admin PKBM AN-NAILA untuk kredensial cetak kartu login."
+    },
+    "/institutions/an_naila/school_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Konfigurasi identitas lembaga dan kop surat PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/school_branding/{brandingId}": {
+      "schema": {
+        "title": "SchoolBranding",
+        "description": "Identitas dan logo publik PKBM AN-NAILA tanpa PII.",
+        "type": "object"
+      },
+      "description": "Logo dan identitas publik PKBM AN-NAILA tanpa PII."
+    },
+    "/institutions/an_naila/gallery_photos/{photoId}": {
+      "schema": { "$ref": "#/entities/GalleryPhoto" },
+      "description": "5 slot foto kegiatan belajar mengajar publik untuk portal PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Koleksi data induk warga belajar (murid) PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/teachers/{teacherId}": {
+      "schema": { "$ref": "#/entities/Teacher" },
+      "description": "Koleksi data induk guru dan tutor PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Koleksi mata pelajaran Paket A, B, dan C PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/classes/{classId}": {
+      "schema": { "$ref": "#/entities/Classroom" },
+      "description": "Koleksi kelas dan rombongan belajar PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TeachingAssignment" },
+      "description": "Koleksi penugasan tutor PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Koleksi pengumuman resmi PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/teaching_documents/{docId}": {
+      "schema": { "$ref": "#/entities/TeachingDocument" },
+      "description": "Koleksi perangkat ajar Kurikulum Merdeka PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/issued_documents/{docId}": {
+      "schema": { "$ref": "#/entities/IssuedDocument" },
+      "description": "Koleksi database penyimpanan arsip surat dan dokumen resmi A4 yang sudah diterbitkan PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/question_bank/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionBankItem" },
+      "description": "Koleksi Bank Soal PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/exams/{examId}": {
+      "schema": { "$ref": "#/entities/ExamPackage" },
+      "description": "Koleksi paket soal ujian cetak dan online PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/exam_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/ExamSubmission" },
+      "description": "Koleksi jawaban dan nilai ujian online murid PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/attendance_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Koleksi sesi presensi harian PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TeacherTask" },
+      "description": "Koleksi tugas pembelajaran PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/task_submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/TaskSubmission" },
+      "description": "Koleksi jawaban dan nilai tugas murid PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/grade_weights/{weightId}": {
+      "schema": { "$ref": "#/entities/GradeWeightConfig" },
+      "description": "Koleksi bobot penilaian PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/grade_records/{recordId}": {
+      "schema": { "$ref": "#/entities/GradeRecord" },
+      "description": "Koleksi rekam nilai dan rapor PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/online_classes/{sessionId}": {
+      "schema": { "$ref": "#/entities/OnlineClassSession" },
+      "description": "Koleksi ruang kelas online PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/online_class_progress/{progressId}": {
+      "schema": { "$ref": "#/entities/OnlineClassProgress" },
+      "description": "Koleksi progres belajar kelas online PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/online_class_comments/{commentId}": {
+      "schema": { "$ref": "#/entities/OnlineClassComment" },
+      "description": "Koleksi diskusi kelas online PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/direct_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Koleksi pesan instan (chat) langsung antara guru dan warga belajar PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/monthly_progress_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MonthlyActivityProgressLog" },
+      "description": "Koleksi catatan progres laporan aktivitas bulanan guru (offline-first IndexedDB + sinkron Firestore) untuk PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/backup_logs/{logId}": {
+      "schema": { "$ref": "#/entities/BackupLog" },
+      "description": "Riwayat audit backup & restore data sekolah khusus Admin PKBM AN-NAILA."
+    },
+    "/institutions/an_naila/attendance_checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/AttendanceCheckin" },
+      "description": "Catatan check-in presensi mandiri QR & absensi manual cadangan kamera untuk PKBM AN-NAILA."
     }
   }
 }

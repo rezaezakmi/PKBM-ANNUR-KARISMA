@@ -1,15 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, ImagePlus, RotateCcw, Save, ShieldAlert } from 'lucide-react';
+import { Camera, DatabaseBackup, ImagePlus, RotateCcw, Save, Settings2, ShieldAlert } from 'lucide-react';
+import { getDefaultInstitutionLogo } from '../../assets/branding';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { useToast } from '../../context/ToastContext';
-import {
-  DEFAULT_HEADMASTER_SIG_SVG,
-  DEFAULT_SCHOOL_SETTINGS,
-} from '../../data/seedData';
+import { DEFAULT_HEADMASTER_SIG_SVG, DEFAULT_SCHOOL_SETTINGS } from '../../data/seedData';
+import { ANNAILA_SCHOOL_SETTINGS } from '../../data/annailaSeedData';
 import { SchoolSettings } from '../../types/siakad';
 import { A4DocumentSheet } from '../documents/A4DocumentPrinter';
 import { ActivityPhotoManagerModal } from '../gallery/ActivityPhotoManagerModal';
+import { BackupRestorePanel } from './BackupRestorePanel';
 
 type AssetField =
   | 'logoUrl'
@@ -18,14 +18,21 @@ type AssetField =
   | 'teacherSignatureUrl';
 
 export const SchoolSettingsView: React.FC = () => {
-  const { effectiveRole } = useAuth();
-  const { schoolSettings, activityGalleryPhotos, updateSchoolSettings, uploadSchoolAsset } = useData();
+  const { effectiveRole, institutionId } = useAuth();
+  const {
+    schoolSettings,
+    activityGalleryPhotos,
+    updateSchoolSettings,
+    restoreAllOfficialData,
+    uploadSchoolAsset,
+  } = useData();
   const { showToast } = useToast();
 
   const [form, setForm] = useState<SchoolSettings>(schoolSettings);
   const [saving, setSaving] = useState(false);
   const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [showGalleryManager, setShowGalleryManager] = useState(false);
+  const [activeTab, setActiveTab] = useState<'identity' | 'backup'>('identity');
   const formRef = useRef<SchoolSettings>(schoolSettings);
   const isDirtyRef = useRef(false);
 
@@ -128,18 +135,92 @@ export const SchoolSettingsView: React.FC = () => {
     }
   };
 
+  const handleRestoreOfficialIdentity = async () => {
+    if (!isAdmin) return;
+    const baseDefault =
+      institutionId === 'an_naila' ? ANNAILA_SCHOOL_SETTINGS : DEFAULT_SCHOOL_SETTINGS;
+    const officialLogo = getDefaultInstitutionLogo(institutionId);
+    const nextForm: SchoolSettings = {
+      ...formRef.current,
+      schoolName: baseDefault.schoolName,
+      address: baseDefault.address,
+      email: baseDefault.email,
+      website: baseDefault.website,
+      slogan: baseDefault.slogan,
+      logoUrl: officialLogo,
+    };
+    setSaving(true);
+    try {
+      formRef.current = nextForm;
+      setForm(nextForm);
+      const result = await restoreAllOfficialData();
+      isDirtyRef.current = false;
+      showToast(
+        `Identitas, logo resmi, dan seluruh data ${baseDefault.schoolName} berhasil dipulihkan (${result.restoredCollections.join(', ')})`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Gagal memulihkan identitas & data lembaga.',
+        'error'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="font-display font-extrabold text-xl sm:text-2xl text-slate-900 dark:text-white">
-            Pengaturan Identitas & Kop Surat Lembaga
+            {isAdmin && activeTab === 'backup'
+              ? 'Backup & Restore Data Sekolah'
+              : 'Pengaturan Identitas & Kop Surat Lembaga'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Atur identitas sekolah, logo, kop surat, tanda tangan, serta tahun ajaran aktif.
+            {isAdmin && activeTab === 'backup'
+              ? 'Cadangkan seluruh database sekolah dan pulihkan kembali dengan aman jika terjadi penghapusan tak disengaja.'
+              : 'Atur identitas sekolah, logo, kop surat, tanda tangan, serta tahun ajaran aktif.'}
           </p>
         </div>
-        {!isAdmin && (
+
+        {isAdmin ? (
+          <div
+            role="tablist"
+            aria-label="Submenu Pengaturan Sekolah"
+            className="inline-flex items-center p-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900 self-start lg:self-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'identity'}
+              onClick={() => setActiveTab('identity')}
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                activeTab === 'identity'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Settings2 className="w-4 h-4 shrink-0" />
+              <span>Identitas &amp; Kop Surat</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'backup'}
+              onClick={() => setActiveTab('backup')}
+              className={`min-h-[40px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                activeTab === 'backup'
+                  ? 'bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <DatabaseBackup className="w-4 h-4 shrink-0" />
+              <span>Backup &amp; Restore Data</span>
+            </button>
+          </div>
+        ) : (
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-3.5 py-2 rounded-xl">
             <ShieldAlert className="w-4 h-4 shrink-0" />
             <span>Mode Lihat Saja (Khusus Admin dapat mengubah)</span>
@@ -147,7 +228,10 @@ export const SchoolSettingsView: React.FC = () => {
         )}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      {isAdmin && activeTab === 'backup' ? (
+        <BackupRestorePanel />
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Form Inputs & Asset Uploaders */}
         <form
           onSubmit={handleSave}
@@ -307,7 +391,7 @@ export const SchoolSettingsView: React.FC = () => {
                   {
                     field: 'logoUrl',
                     label: 'Logo Sekolah',
-                    defaultVal: DEFAULT_SCHOOL_SETTINGS.logoUrl || '',
+                    defaultVal: getDefaultInstitutionLogo(institutionId),
                   },
                   {
                     field: 'letterheadUrl',
@@ -400,7 +484,16 @@ export const SchoolSettingsView: React.FC = () => {
           </div>
 
           {isAdmin && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+              <button
+                type="button"
+                disabled={saving || Boolean(uploadingField)}
+                onClick={handleRestoreOfficialIdentity}
+                className="min-h-[44px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Pulihkan Identitas & Semua Data PKBM</span>
+              </button>
               <button
                 type="submit"
                 disabled={saving || Boolean(uploadingField)}
@@ -496,7 +589,8 @@ export const SchoolSettingsView: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
       <ActivityPhotoManagerModal
         isOpen={showGalleryManager}

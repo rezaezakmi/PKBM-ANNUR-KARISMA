@@ -25,6 +25,7 @@ import { DashboardView } from './components/dashboard/DashboardView';
 import { MasterDataView } from './components/master/MasterDataView';
 import { SchoolSettingsView } from './components/settings/SchoolSettingsView';
 import { DocumentsView } from './components/documents/A4DocumentPrinter';
+import { TuAdministrationView } from './components/documents/TuAdministrationView';
 import { PerangkatAjarView } from './components/perangkat-ajar/PerangkatAjarView';
 import { GeneratorSoalView } from './components/ujian/GeneratorSoalView';
 import { StudentOnlineExamsView } from './components/ujian/StudentOnlineExamsView';
@@ -33,10 +34,25 @@ import { TugasView } from './components/tugas/TugasView';
 import { PenilaianRaporView } from './components/penilaian/PenilaianRaporView';
 import { ManajemenAkunView } from './components/accounts/ManajemenAkunView';
 import { KelasOnlineView } from './components/kelas-online/KelasOnlineView';
+import { MonthlyActivityReportView } from './components/laporan/MonthlyActivityReportView';
+import { ChatGuruSiswaView } from './components/chat/ChatGuruSiswaView';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
+import {
+  installGlobalUiSoundListener,
+  playMenuClick,
+  playNotification,
+} from './utils/soundEffects';
+import {
+  isTaskNotificationActiveForUser,
+  registerBackgroundTaskCheck,
+  requestSwBackgroundTaskCheck,
+  showLocalNewTaskNotification,
+  syncSwTaskNotifState,
+} from './utils/taskPushNotifications';
 
 const VALID_ROUTES: ReadonlySet<PageRoute> = new Set<PageRoute>([
   'dashboard',
+  'chat',
   'students',
   'teachers',
   'subjects',
@@ -45,6 +61,7 @@ const VALID_ROUTES: ReadonlySet<PageRoute> = new Set<PageRoute>([
   'online-classes',
   'attendance',
   'tasks',
+  'monthly-report',
   'grades',
   'generator',
   'exam-generator',
@@ -52,6 +69,8 @@ const VALID_ROUTES: ReadonlySet<PageRoute> = new Set<PageRoute>([
   'accounts',
   'school-settings',
   'documents',
+  'document-archive',
+  'tu-administration',
 ]);
 
 function parsePathname(pathname: string): { route: PageRoute; notFoundPath: string | null } {
@@ -67,13 +86,22 @@ function parsePathname(pathname: string): { route: PageRoute; notFoundPath: stri
 }
 
 const AuthenticatedWorkspace: React.FC = () => {
-  const { profile, effectiveRole, firebaseUser, loading, logout } = useAuth();
+  const {
+    profile,
+    effectiveRole,
+    firebaseUser,
+    loading,
+    logout,
+    institutionId,
+    institutionConfig,
+  } = useAuth();
   const {
     loading: dataLoading,
     schoolSettings,
     onlineClasses,
     tasks,
     students,
+    directMessages,
   } = useData();
   const { showToast } = useToast();
   const motionProfile = useAdaptiveMotion();
@@ -120,12 +148,36 @@ const AuthenticatedWorkspace: React.FC = () => {
     prevAuthStateRef.current = 'authed';
   }, [loading, profile]);
 
+  const activeSchoolName = schoolSettings.schoolName || institutionConfig.name;
+
+  useEffect(() => {
+    if (!profile) return;
+    try {
+      document.title = `SIAKAD ${activeSchoolName}`;
+      let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = 'icon';
+        document.head.appendChild(link);
+      }
+      link.href = resolveSchoolLogo(schoolSettings.logoUrl, institutionId);
+    } catch {
+      // Ignore DOM update errors
+    }
+  }, [profile, activeSchoolName, schoolSettings.logoUrl, institutionId]);
+
   const allowedRoutes = useMemo(
     () => new Set(getNavItemsForRole(effectiveRole).map((item) => item.id)),
     [effectiveRole]
   );
 
+  // Global musical sound feedback for tabs & segmented controls across the app
+  useEffect(() => {
+    return installGlobalUiSoundListener();
+  }, []);
+
   const navigateTo = useCallback((route: PageRoute) => {
+    playMenuClick();
     setNotFoundPath(null);
     setActiveRoute(route);
     setNavProgressActive(true);
@@ -140,6 +192,128 @@ const AuthenticatedWorkspace: React.FC = () => {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
+
+  // Tangkap klik notifikasi push lokal (baik dari Service Worker maupun desktop Notification)
+  useEffect(() => {
+    const handleOpenTasksEvent = () => {
+      navigateTo('tasks');
+    };
+    window.addEventListener('siakad-open-tasks-from-notif', handleOpenTasksEvent);
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; route?: PageRoute } | null;
+      if (data?.type === 'SW_NAVIGATE_ROUTE' && data.route && VALID_ROUTES.has(data.route)) {
+        navigateTo(data.route);
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener('siakad-open-tasks-from-notif', handleOpenTasksEvent);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [navigateTo]);
+
+  // Sinkronkan status notifikasi tugas ke IndexedDB & jalankan pemeriksaan latar belakang PWA
+  useEffect(() => {
+    const activeUid = firebaseUser?.uid || profile?.uid || null;
+    if (!activeUid || !profile || dataLoading || effectiveRole !== 'murid') {
+      return;
+    }
+
+    const enabled = isTaskNotificationActiveForUser(activeUid);
+    void syncSwTaskNotifState({
+      enabled,
+      userUid: activeUid,
+      institutionId,
+      role: effectiveRole,
+      schoolName: activeSchoolName,
+    });
+
+    if (enabled) {
+      void registerBackgroundTaskCheck();
+    }
+
+    const triggerCheck = () => {
+      if (isTaskNotificationActiveForUser(activeUid) && navigator.onLine !== false) {
+        void requestSwBackgroundTaskCheck();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        triggerCheck();
+      }
+    };
+
+    window.addEventListener('online', triggerCheck);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', triggerCheck);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [
+    activeSchoolName,
+    dataLoading,
+    effectiveRole,
+    firebaseUser?.uid,
+    institutionId,
+    profile,
+  ]);
+
+  // Notifikasi real-time + suara saat ada pesan chat baru masuk
+  const chatBaselineRef = useRef<{ uid: string | null; initialized: boolean; ids: Set<string> }>({
+    uid: null,
+    initialized: false,
+    ids: new Set(),
+  });
+
+  useEffect(() => {
+    const activeUid = firebaseUser?.uid || profile?.uid || null;
+    if (!activeUid || !profile || dataLoading) {
+      if (!activeUid) {
+        chatBaselineRef.current = { uid: null, initialized: false, ids: new Set() };
+      }
+      return;
+    }
+
+    if (!chatBaselineRef.current.initialized || chatBaselineRef.current.uid !== activeUid) {
+      chatBaselineRef.current = {
+        uid: activeUid,
+        initialized: true,
+        ids: new Set(directMessages.map((m) => m.id)),
+      };
+      return;
+    }
+
+    const newlyArrived = directMessages.filter(
+      (m) => !chatBaselineRef.current.ids.has(m.id) && m.senderUid !== activeUid
+    );
+
+    if (newlyArrived.length > 0) {
+      if (activeRoute !== 'chat') {
+        const latest = newlyArrived[newlyArrived.length - 1];
+        showToast(
+          `Pesan Baru dari ${latest.senderName}`,
+          'info',
+          `${latest.topic}: ${latest.message.slice(0, 90)}${latest.message.length > 90 ? '…' : ''}`,
+          {
+            actionLabel: 'Balas di Chat',
+            onAction: () => navigateTo('chat'),
+            durationMs: 6500,
+          }
+        );
+      } else {
+        playNotification();
+      }
+    }
+
+    chatBaselineRef.current.ids = new Set(directMessages.map((m) => m.id));
+  }, [activeRoute, dataLoading, directMessages, firebaseUser?.uid, navigateTo, profile, showToast]);
 
   // Notifikasi Toast real-time saat ada penugasan / modul / sesi baru di Kelas Online
   useEffect(() => {
@@ -218,18 +392,43 @@ const AuthenticatedWorkspace: React.FC = () => {
         taskIds: new Set(relevantTasks.map((t) => t.id)),
       };
 
-      // Jika pengguna pernah login sebelumnya dan ada penugasan baru saat offline, tampilkan 1 ringkasan toast
+      let notifyingTaskId: string | null = null;
+      // Jika pengguna pernah login sebelumnya dan ada penugasan baru saat offline/di latar belakang
       if (savedSeen && Array.isArray(savedSeen.sessionIds)) {
         const seenSessionSet = new Set(savedSeen.sessionIds);
         const seenMaterialSet = new Set(savedSeen.materialKeys || []);
+        const seenTaskSet = new Set(savedSeen.taskIds || []);
         const unseenSessions = relevantSessions.filter((s) => !seenSessionSet.has(s.id));
+        const unseenTasks = relevantTasks.filter((t) => !seenTaskSet.has(t.id));
         const unseenLkpd = relevantSessions.flatMap((s) =>
           s.materials
             .filter((m) => !seenMaterialSet.has(`${s.id}:${m.id}`) && m.type === 'LKPD / Latihan')
             .map((m) => ({ session: s, material: m }))
         );
 
-        if (unseenSessions.length > 0) {
+        if (unseenTasks.length > 0 && effectiveRole === 'murid') {
+          const latestTask = unseenTasks[0];
+          notifyingTaskId = latestTask.id;
+          showToast(
+            unseenTasks.length === 1
+              ? 'Tugas Baru dari Guru'
+              : `${unseenTasks.length} Tugas Baru dari Guru`,
+            'info',
+            `${latestTask.subjectName} (${latestTask.className}): "${latestTask.title}".`,
+            {
+              actionLabel: 'Buka Tugas',
+              onAction: () => navigateTo('tasks'),
+              durationMs: 6500,
+            }
+          );
+          void showLocalNewTaskNotification({
+            task: latestTask,
+            userUid: activeUid,
+            institutionId,
+            role: effectiveRole,
+            schoolName: activeSchoolName,
+          });
+        } else if (unseenSessions.length > 0) {
           const latest = unseenSessions[0];
           showToast(
             'Penugasan Baru di Kelas Online',
@@ -256,6 +455,20 @@ const AuthenticatedWorkspace: React.FC = () => {
             }
           );
         }
+      }
+
+      if (effectiveRole === 'murid') {
+        const seedIds = relevantTasks
+          .map((t) => t.id)
+          .filter((id) => id !== notifyingTaskId);
+        void syncSwTaskNotifState({
+          enabled: isTaskNotificationActiveForUser(activeUid),
+          userUid: activeUid,
+          institutionId,
+          role: effectiveRole,
+          schoolName: activeSchoolName,
+          additionalNotifiedTaskIds: seedIds,
+        });
       }
 
       persistSeenSnapshot();
@@ -333,6 +546,17 @@ const AuthenticatedWorkspace: React.FC = () => {
             durationMs: 6000,
           }
         );
+
+        // Kirim notifikasi push lokal PWA (bekerja baik saat aktif maupun saat tab/PWA berjalan di latar belakang)
+        if (effectiveRole === 'murid') {
+          void showLocalNewTaskNotification({
+            task,
+            userUid: activeUid,
+            institutionId,
+            role: effectiveRole,
+            schoolName: activeSchoolName,
+          });
+        }
       }
     }
 
@@ -351,9 +575,11 @@ const AuthenticatedWorkspace: React.FC = () => {
       persistSeenSnapshot();
     }
   }, [
+    activeSchoolName,
     dataLoading,
     effectiveRole,
     firebaseUser?.uid,
+    institutionId,
     navigateTo,
     onlineClasses,
     profile,
@@ -392,6 +618,7 @@ const AuthenticatedWorkspace: React.FC = () => {
           mode="not-found"
           attemptedPath={notFoundPath}
           role={effectiveRole}
+          schoolName={activeSchoolName}
           onNavigateDashboard={() => navigateTo('dashboard')}
           onNavigateRoute={navigateTo}
         />
@@ -404,6 +631,7 @@ const AuthenticatedWorkspace: React.FC = () => {
           mode="forbidden"
           attemptedPath={`/${activeRoute}`}
           role={effectiveRole}
+          schoolName={activeSchoolName}
           onNavigateDashboard={() => navigateTo('dashboard')}
           onNavigateRoute={navigateTo}
         />
@@ -413,6 +641,8 @@ const AuthenticatedWorkspace: React.FC = () => {
     switch (activeRoute) {
       case 'dashboard':
         return <DashboardView onNavigate={navigateTo} />;
+      case 'chat':
+        return <ChatGuruSiswaView />;
       case 'students':
       case 'teachers':
       case 'subjects':
@@ -425,6 +655,8 @@ const AuthenticatedWorkspace: React.FC = () => {
         return <PresensiView />;
       case 'tasks':
         return <TugasView />;
+      case 'monthly-report':
+        return <MonthlyActivityReportView onNavigate={navigateTo} />;
       case 'grades':
         return <PenilaianRaporView />;
       case 'generator':
@@ -432,18 +664,23 @@ const AuthenticatedWorkspace: React.FC = () => {
       case 'exam-generator':
         return <GeneratorSoalView />;
       case 'online-exams':
-        return <StudentOnlineExamsView />;
+        return <StudentOnlineExamsView onNavigate={navigateTo} />;
       case 'accounts':
         return <ManajemenAkunView />;
       case 'school-settings':
         return <SchoolSettingsView />;
       case 'documents':
-        return <DocumentsView />;
+        return <DocumentsView initialView="editor" />;
+      case 'document-archive':
+        return <DocumentsView initialView="database" />;
+      case 'tu-administration':
+        return <TuAdministrationView />;
       default:
         return (
           <NotFoundPage
             mode="not-found"
             role={effectiveRole}
+            schoolName={activeSchoolName}
             onNavigateDashboard={() => navigateTo('dashboard')}
             onNavigateRoute={navigateTo}
           />
@@ -494,8 +731,8 @@ const AuthenticatedWorkspace: React.FC = () => {
           <WelcomeSplashScreen
             key="auth-welcome"
             userName={profile.name || profile.username}
-            schoolName={schoolSettings.schoolName || 'PKBM ANNUR KARISMA'}
-            logoUrl={resolveSchoolLogo(schoolSettings.logoUrl)}
+            schoolName={activeSchoolName}
+            logoUrl={resolveSchoolLogo(schoolSettings.logoUrl, institutionId)}
           />
         )}
 

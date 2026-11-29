@@ -1,18 +1,29 @@
+import {
+  getStoredInstitutionId,
+  getTenantStorageKey,
+  InstitutionId,
+} from '../lib/institution';
 import { SessionIssuedCredential } from '../types/siakad';
 
-const STORAGE_KEY = 'siakad_issued_credentials_v1';
+const BASE_STORAGE_KEY = 'siakad_issued_credentials_v1';
 
 interface StoredCredentialMap {
   byUid: Record<string, SessionIssuedCredential>;
   byUsername: Record<string, SessionIssuedCredential>;
 }
 
-function readRawStore(): StoredCredentialMap {
+function getStorageKey(institutionId: InstitutionId = getStoredInstitutionId()): string {
+  return getTenantStorageKey(BASE_STORAGE_KEY, institutionId);
+}
+
+function readRawStore(
+  institutionId: InstitutionId = getStoredInstitutionId()
+): StoredCredentialMap {
   if (typeof window === 'undefined') {
     return { byUid: {}, byUsername: {} };
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(getStorageKey(institutionId));
     if (!raw) return { byUid: {}, byUsername: {} };
     const parsed = JSON.parse(raw) as
       | Partial<StoredCredentialMap>
@@ -26,7 +37,6 @@ function readRawStore(): StoredCredentialMap {
         >,
       };
     }
-    // Migrasi jika format flat
     const byUid: Record<string, SessionIssuedCredential> = {};
     const byUsername: Record<string, SessionIssuedCredential> = {};
     Object.entries(parsed || {}).forEach(([k, val]) => {
@@ -43,17 +53,22 @@ function readRawStore(): StoredCredentialMap {
   }
 }
 
-function writeRawStore(store: StoredCredentialMap): void {
+function writeRawStore(
+  store: StoredCredentialMap,
+  institutionId: InstitutionId = getStoredInstitutionId()
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    window.localStorage.setItem(getStorageKey(institutionId), JSON.stringify(store));
   } catch {
     // Abaikan kuota storage penuh
   }
 }
 
-export function loadStoredCredentials(): Record<string, SessionIssuedCredential> {
-  const store = readRawStore();
+export function loadStoredCredentials(
+  institutionId: InstitutionId = getStoredInstitutionId()
+): Record<string, SessionIssuedCredential> {
+  const store = readRawStore(institutionId);
   return { ...store.byUid };
 }
 
@@ -85,7 +100,8 @@ export function mergeCredentialsMaps(
 export function findStoredCredentialForAccount(
   map: Record<string, SessionIssuedCredential>,
   uid?: string,
-  username?: string
+  username?: string,
+  institutionId: InstitutionId = getStoredInstitutionId()
 ): SessionIssuedCredential | undefined {
   if (uid && map[uid]?.password) return map[uid];
   const normUname = (username || '').trim().toLowerCase();
@@ -97,19 +113,19 @@ export function findStoredCredentialForAccount(
     matches.sort((a, b) => (Date.parse(b.issuedAt || '') || 0) - (Date.parse(a.issuedAt || '') || 0));
     return matches[0];
   }
-  const store = readRawStore();
+  const store = readRawStore(institutionId);
   return store.byUsername[normUname];
 }
 
 export function saveStoredCredentials(
-  creds: SessionIssuedCredential[]
+  creds: SessionIssuedCredential[],
+  institutionId: InstitutionId = getStoredInstitutionId()
 ): Record<string, SessionIssuedCredential> {
-  const store = readRawStore();
+  const store = readRawStore(institutionId);
   creds.forEach((cred) => {
     if (!cred || !cred.uid || !cred.password) return;
     const normUname = cred.username ? cred.username.trim().toLowerCase() : '';
     if (normUname) {
-      // Bersihkan UID lama yang memakai username sama (mis. pasca reset password) agar tidak bentrok
       Object.entries(store.byUid).forEach(([existingUid, existingCred]) => {
         if (
           existingUid !== cred.uid &&
@@ -122,18 +138,21 @@ export function saveStoredCredentials(
     }
     store.byUid[cred.uid] = cred;
   });
-  writeRawStore(store);
+  writeRawStore(store, institutionId);
   return { ...store.byUid };
 }
 
-export function updateStoredCredentialMetadata(params: {
-  uid: string;
-  oldUsername?: string;
-  newUsername: string;
-  newName?: string;
-  newClassLabel?: string;
-}): Record<string, SessionIssuedCredential> {
-  const store = readRawStore();
+export function updateStoredCredentialMetadata(
+  params: {
+    uid: string;
+    oldUsername?: string;
+    newUsername: string;
+    newName?: string;
+    newClassLabel?: string;
+  },
+  institutionId: InstitutionId = getStoredInstitutionId()
+): Record<string, SessionIssuedCredential> {
+  const store = readRawStore(institutionId);
   const normOld = (params.oldUsername || '').trim().toLowerCase();
   const normNew = params.newUsername.trim().toLowerCase();
   const existing = store.byUid[params.uid] || (normOld ? store.byUsername[normOld] : undefined);
@@ -151,21 +170,22 @@ export function updateStoredCredentialMetadata(params: {
     }
     store.byUid[params.uid] = updated;
     store.byUsername[normNew] = updated;
-    writeRawStore(store);
+    writeRawStore(store, institutionId);
   }
   return { ...store.byUid };
 }
 
 export function removeStoredCredential(
   uid: string,
-  username?: string
+  username?: string,
+  institutionId: InstitutionId = getStoredInstitutionId()
 ): Record<string, SessionIssuedCredential> {
-  const store = readRawStore();
+  const store = readRawStore(institutionId);
   delete store.byUid[uid];
   const normUname = (username || '').trim().toLowerCase();
   if (normUname && store.byUsername[normUname]?.uid === uid) {
     delete store.byUsername[normUname];
   }
-  writeRawStore(store);
+  writeRawStore(store, institutionId);
   return { ...store.byUid };
 }

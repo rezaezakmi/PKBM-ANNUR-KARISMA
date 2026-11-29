@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -14,7 +14,9 @@ import {
   FileDown,
   Filter,
   Printer,
+  QrCode,
   Save,
+  Search,
   ShieldAlert,
   Trash2,
   UserCheck,
@@ -47,6 +49,10 @@ import { EmptyState } from '../ui/EmptyState';
 import { InitialAvatar } from '../ui/InitialAvatar';
 import { AnimatedSaveCheck } from '../ui/MotionPrimitives';
 import { AttendancePrintSheet, AttendanceRecapRow } from './AttendancePrintSheet';
+import {
+  AttendanceCheckinRecord,
+  QrManualAttendancePanel,
+} from './QrManualAttendancePanel';
 import { getTeacherSubjectsForClassOrPaket } from '../../data/kurikulumMerdeka';
 import { sortClassesByJenjang } from '../../utils/excelUtils';
 
@@ -215,6 +221,9 @@ export const PresensiView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [showQrPanel, setShowQrPanel] = useState(true);
+  const [manualSearchQuery, setManualSearchQuery] = useState('');
+  const checklistSectionRef = useRef<HTMLElement | null>(null);
 
   // Initialize default class
   useEffect(() => {
@@ -327,6 +336,63 @@ export const PresensiView: React.FC = () => {
     setDraftRecords((prev) => prev.map((rec) => ({ ...rec, status: 'Hadir' })));
     showToast(`Seluruh ${draftRecords.length} warga belajar ditandai Hadir`, 'success');
   };
+
+  const handleRecordStudentStatus = (
+    studentId: string,
+    status: AttendanceStatus,
+    note?: string
+  ) => {
+    setDraftRecords((prev) =>
+      prev.map((rec) =>
+        rec.studentId === studentId
+          ? { ...rec, status, note: note !== undefined ? note : rec.note }
+          : rec
+      )
+    );
+  };
+
+  const handleSyncCheckinsToDraft = (checkins: AttendanceCheckinRecord[]) => {
+    const byStudentId = new Map<string, AttendanceCheckinRecord>();
+    checkins.forEach((c) => {
+      if (!byStudentId.has(c.studentId)) {
+        byStudentId.set(c.studentId, c);
+      }
+    });
+    setDraftRecords((prev) =>
+      prev.map((rec) => {
+        const match = byStudentId.get(rec.studentId);
+        if (!match) return rec;
+        const autoNote =
+          match.method === 'qr_scan'
+            ? match.note || 'Check-in mandiri via QR Code'
+            : `Absensi Manual (${match.cameraIssueReason || 'Kendala Kamera'})${
+                match.note ? ` — ${match.note}` : ''
+              }`;
+        return {
+          ...rec,
+          status: match.status,
+          note: autoNote.slice(0, 200),
+        };
+      })
+    );
+  };
+
+  const studentSelfSubjects = useMemo(() => {
+    const active = subjects.filter((s) => s.status === 'Aktif');
+    if (!currentStudent?.paket) return active;
+    const matched = active.filter((s) => s.paket === currentStudent.paket);
+    return matched.length > 0 ? matched : active;
+  }, [subjects, currentStudent]);
+
+  const filteredDraftRecords = useMemo(() => {
+    const q = manualSearchQuery.trim().toLowerCase();
+    if (!q) return draftRecords;
+    return draftRecords.filter(
+      (rec) =>
+        rec.studentName.toLowerCase().includes(q) ||
+        (rec.studentNis || '').toLowerCase().includes(q)
+    );
+  }, [draftRecords, manualSearchQuery]);
 
   const draftSummary = useMemo(() => {
     let hadir = 0;
@@ -901,17 +967,73 @@ export const PresensiView: React.FC = () => {
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handlePresentAll}
-                  disabled={draftRecords.length === 0}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors disabled:opacity-50 whitespace-nowrap"
-                >
-                  <CheckCheck className="w-4 h-4" />
-                  <span>Hadirkan Semua</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowQrPanel((prev) => !prev)}
+                    className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                      showQrPanel
+                        ? 'bg-slate-900 dark:bg-slate-100 border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
+                    }`}
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>{showQrPanel ? 'Sembunyikan Panel QR & Manual' : 'Scan QR & Cadangan Manual'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePresentAll}
+                    disabled={draftRecords.length === 0}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CheckCheck className="w-4 h-4" />
+                    <span>Hadirkan Semua</span>
+                  </button>
+                </div>
               </div>
             </section>
+
+            {/* Panel Scan QR Code & Opsi Absensi Manual (Cadangan Kamera) */}
+            {showQrPanel && (
+              <QrManualAttendancePanel
+                mode="teacher"
+                selectedClass={selectedClass}
+                selectedSubject={selectedSubject}
+                selectedDate={selectedDate}
+                classStudents={classStudents}
+                draftRecords={draftRecords}
+                onRecordStudentStatus={handleRecordStudentStatus}
+                onSyncCheckinsToDraft={handleSyncCheckinsToDraft}
+                onJumpToFullList={() =>
+                  checklistSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              />
+            )}
+
+            {/* Quick Search Bar for Manual Checklist */}
+            {draftRecords.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white">
+                    Daftar Absensi Manual Kelas ({filteredDraftRecords.length} / {draftRecords.length})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Klik langsung status Hadir, Izin, Sakit, atau Alpa untuk mencatat atau koreksi manual.
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={manualSearchQuery}
+                    onChange={(e) => setManualSearchQuery(e.target.value)}
+                    placeholder="Cari nama atau NIS warga belajar..."
+                    className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Student Cards Grid */}
             {draftRecords.length === 0 ? (
@@ -920,9 +1042,21 @@ export const PresensiView: React.FC = () => {
                 title="Belum Ada Warga Belajar di Kelas Ini"
                 description="Tambahkan data murid aktif ke rombel ini melalui menu Data Master Murid agar dapat dicatat kehadirannya."
               />
+            ) : filteredDraftRecords.length === 0 ? (
+              <EmptyState
+                icon={Search}
+                title="Warga Belajar Tidak Ditemukan"
+                description={`Tidak ada warga belajar yang cocok dengan kata kunci "${manualSearchQuery}".`}
+                actionLabel="Reset Pencarian"
+                onAction={() => setManualSearchQuery('')}
+              />
             ) : (
-              <section aria-label="Daftar presensi warga belajar" className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {draftRecords.map((rec, index) => {
+              <section
+                ref={checklistSectionRef}
+                aria-label="Daftar presensi warga belajar"
+                className="grid grid-cols-1 md:grid-cols-2 gap-4"
+              >
+                {filteredDraftRecords.map((rec, index) => {
                   const activeOption = STATUS_OPTIONS.find((opt) => opt.value === rec.status);
                   return (
                     <motion.article
@@ -1130,6 +1264,16 @@ export const PresensiView: React.FC = () => {
         {/* ===================== TAB 2: REKAP & ANALISIS ===================== */}
         {(isStudent || activeTab === 'rekap') && (
           <div className="space-y-6">
+            {/* Presensi Mandiri Murid: Pindai QR Code & Opsi Absensi Manual Cadangan Kamera */}
+            {isStudent && (
+              <QrManualAttendancePanel
+                mode="student"
+                currentStudent={currentStudent}
+                availableSubjects={studentSelfSubjects}
+                todayDate={getTodayIso()}
+              />
+            )}
+
             {/* Filter & Action Toolbar */}
             <section className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white dark:bg-slate-900 p-5 shadow-sm space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">

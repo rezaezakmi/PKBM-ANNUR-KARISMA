@@ -26,7 +26,10 @@ import { resolveSchoolLogo } from '../../assets/branding';
 import { PageRoute, PaketType } from '../../types/siakad';
 import { InitialAvatar } from '../ui/InitialAvatar';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { TaskNotificationControl } from '../pwa/TaskNotificationControl';
 import { ProfilePhotoModal } from '../profile/ProfilePhotoModal';
+import { SoundControlMenu } from '../ui/SoundControlMenu';
+import { playNotification, playTabClick } from '../../utils/soundEffects';
 
 interface HeaderProps {
   activeRoute: PageRoute;
@@ -45,13 +48,17 @@ const ROUTE_TITLES: Record<PageRoute, string> = {
   'online-classes': 'Kelas Online Paket A, B & C',
   attendance: 'Presensi & Rekap Kehadiran',
   tasks: 'Tugas & Penugasan Belajar',
+  'monthly-report': 'Laporan Aktivitas Bulanan',
   grades: 'Penilaian & Rapor Akademik',
   generator: 'Generator Perangkat Ajar AI',
   'exam-generator': 'Generator Soal & Bank Soal',
-  'online-exams': 'Ujian Online Warga Belajar',
+  'online-exams': 'Ujian Online & Ulangan Harian PG',
+  chat: 'Pesan Instan Guru & Siswa',
   accounts: 'Manajemen Akun Guru & Murid',
   'school-settings': 'Pengaturan Identitas Lembaga',
   documents: 'Pusat Cetak Dokumen A4',
+  'document-archive': 'Database Surat Terbit',
+  'tu-administration': 'Administrasi TU & Arsip Surat',
 };
 
 export const Header: React.FC<HeaderProps> = ({
@@ -61,7 +68,7 @@ export const Header: React.FC<HeaderProps> = ({
   onGlobalSearchChange,
 }) => {
   const { theme, toggleTheme } = useTheme();
-  const { profile, effectiveRole, logout } = useAuth();
+  const { profile, effectiveRole, logout, institutionId, institutionConfig } = useAuth();
   const {
     announcements,
     students,
@@ -338,8 +345,8 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="flex items-center gap-3 min-w-0">
         <div className="md:hidden w-9 h-9 rounded-xl overflow-hidden border border-emerald-500/25 bg-white shrink-0 p-0.5 flex items-center justify-center">
           <img
-            src={resolveSchoolLogo(schoolSettings.logoUrl)}
-            alt="Logo PKBM Annur Karisma"
+            src={resolveSchoolLogo(schoolSettings.logoUrl, institutionId)}
+            alt={`Logo ${schoolSettings.schoolName || institutionConfig.name}`}
             referrerPolicy="no-referrer"
             className="w-full h-full object-contain"
           />
@@ -357,7 +364,10 @@ export const Header: React.FC<HeaderProps> = ({
                 {ROUTE_TITLES[activeRoute]}
               </h1>
               <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400 truncate">
-                TA {schoolSettings.academicYear} · Semester {schoolSettings.semester}
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  {schoolSettings.schoolName || institutionConfig.name}
+                </span>{' '}
+                · TA {schoolSettings.academicYear} · Semester {schoolSettings.semester}
               </p>
             </motion.div>
           </AnimatePresence>
@@ -442,7 +452,10 @@ export const Header: React.FC<HeaderProps> = ({
               <select
                 aria-label="Filter Program Rombel Global"
                 value={selectedProgram}
-                onChange={(e) => setSelectedProgram(e.target.value as 'Semua' | PaketType)}
+                onChange={(e) => {
+                  playTabClick();
+                  setSelectedProgram(e.target.value as 'Semua' | PaketType);
+                }}
                 className="h-full pl-2 pr-7 bg-transparent text-xs font-bold focus:outline-none cursor-pointer appearance-none"
               >
                 <option value="Semua" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
@@ -474,13 +487,29 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         {/* Pasang Aplikasi HP (PWA) */}
-        <PWAInstallButton variant="header" logoUrl={schoolSettings.logoUrl} />
+        <PWAInstallButton
+          variant="header"
+          logoUrl={schoolSettings.logoUrl}
+          schoolName={schoolSettings.schoolName || institutionConfig.name}
+          institutionId={institutionId}
+        />
 
         {/* Notifications */}
         <div ref={notifRef} className="relative">
           <button
             type="button"
-            onClick={() => setShowNotif((prev) => !prev)}
+            data-sound="none"
+            onClick={() => {
+              const next = !showNotif;
+              setShowNotif(next);
+              if (next) {
+                if (unreadCount > 0) {
+                  playNotification();
+                } else {
+                  playTabClick();
+                }
+              }
+            }}
             aria-label="Notifikasi dan pengumuman"
             className="relative min-h-[44px] min-w-[44px] rounded-xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/80 flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
@@ -518,6 +547,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
 
                 <div className="mt-2 max-h-80 overflow-y-auto space-y-3 pr-1">
+                  <TaskNotificationControl variant="dropdown" />
                   {taskNotifications.length > 0 && (
                     <div>
                       <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
@@ -594,11 +624,17 @@ export const Header: React.FC<HeaderProps> = ({
           </AnimatePresence>
         </div>
 
+        {/* Pengaturan Efek Suara, Tema Melodi & Volume */}
+        <SoundControlMenu variant="header" />
+
         {/* Theme Toggle with Rotating Sun/Moon */}
         <motion.button
           type="button"
           data-no-lift
-          onClick={toggleTheme}
+          onClick={() => {
+            playTabClick();
+            toggleTheme();
+          }}
           whileTap={motionProfile.reducedMotion ? undefined : { scale: 0.93 }}
           aria-label={theme === 'dark' ? 'Aktifkan mode terang' : 'Aktifkan mode gelap'}
           className="min-h-[44px] min-w-[44px] rounded-xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/80 flex items-center justify-center text-slate-700 dark:text-amber-300 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 overflow-hidden"
@@ -634,7 +670,11 @@ export const Header: React.FC<HeaderProps> = ({
         <div ref={profileRef} className="relative">
           <button
             type="button"
-            onClick={() => setShowProfileMenu((prev) => !prev)}
+            data-sound="none"
+            onClick={() => {
+              playTabClick();
+              setShowProfileMenu((prev) => !prev);
+            }}
             className="min-h-[44px] pl-1.5 pr-2.5 py-1 rounded-xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/80 flex items-center gap-2.5 hover:bg-emerald-50/70 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
           >
             <InitialAvatar name={profile?.name || 'AK'} src={profile?.avatarUrl} size="sm" />
@@ -676,19 +716,17 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
 
                 <div className="pt-2 space-y-1">
-                  {effectiveRole !== 'murid' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        setShowProfilePhotoModal(true);
-                      }}
-                      className="w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2.5 transition-colors"
-                    >
-                      <Camera className="w-4 h-4 shrink-0" />
-                      <span>{profile?.avatarUrl ? 'Ganti Foto Profil' : 'Unggah Foto Profil'}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setShowProfilePhotoModal(true);
+                    }}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Camera className="w-4 h-4 shrink-0" />
+                    <span>{profile?.avatarUrl ? 'Ganti Foto Profil' : 'Unggah Foto Profil'}</span>
+                  </button>
 
                   <button
                     type="button"

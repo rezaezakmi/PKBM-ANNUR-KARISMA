@@ -5,13 +5,17 @@ import {
   Clock,
   Download,
   FileText,
+  Loader2,
   MessageSquare,
   RotateCcw,
   Search,
+  Sparkles,
   UserCheck,
+  Wand2,
 } from 'lucide-react';
 import { Student, TaskSubmission, TeacherTask } from '../../types/siakad';
 import { useToast } from '../../context/ToastContext';
+import { postAiJson } from '../../utils/aiFetch';
 import { InitialAvatar } from '../ui/InitialAvatar';
 import { EmptyState } from '../ui/EmptyState';
 import {
@@ -66,6 +70,13 @@ export const TaskGradingView: React.FC<TaskGradingViewProps> = ({
   const [scoreInput, setScoreInput] = useState<string>('0');
   const [feedbackInput, setFeedbackInput] = useState<string>('');
   const [saving, setSaving] = useState(false);
+  const [aiGradingSingle, setAiGradingSingle] = useState(false);
+  const [aiGradingAll, setAiGradingAll] = useState(false);
+  const [aiSuggestion, setAiSuggestion] = useState<{
+    score: number;
+    recommendedStatus: 'Sudah Dinilai' | 'Revisi';
+    reasoning: string;
+  } | null>(null);
 
   const taskSubmissions = useMemo(
     () => submissions.filter((s) => s.taskId === task.id),
@@ -162,6 +173,7 @@ export const TaskGradingView: React.FC<TaskGradingViewProps> = ({
 
   // Sync grading inputs when selected student changes
   useEffect(() => {
+    setAiSuggestion(null);
     if (!activeRow?.submission) {
       setScoreInput('0');
       setFeedbackInput('');
@@ -242,6 +254,124 @@ export const TaskGradingView: React.FC<TaskGradingViewProps> = ({
     }
   };
 
+  const handleAiGradeSingle = async () => {
+    if (!activeRow?.submission) return;
+    setAiGradingSingle(true);
+    try {
+      const result = await postAiJson<{
+        score?: number;
+        recommendedStatus?: 'Sudah Dinilai' | 'Revisi';
+        feedback?: string;
+        reasoning?: string;
+        message?: string;
+      }>(
+        '/api/tugas/grade-ai',
+        {
+          taskTitle: task.title,
+          taskDescription: task.description,
+          subjectName: task.subjectName,
+          paket: task.paket,
+          className: task.className,
+          maxScore: task.maxScore,
+          studentName: activeRow.student.fullName,
+          answerText: activeRow.submission.answerText,
+          attachmentNames: activeRow.submission.attachments.map((a) => a.name),
+        },
+        { timeoutMs: 60_000, retries: 1 }
+      );
+
+      if (!result.ok || !result.data || typeof result.data.score !== 'number') {
+        throw new Error(
+          result.errorMessage || 'Gagal mengevaluasi jawaban tugas dengan AI.'
+        );
+      }
+
+      setScoreInput(String(result.data.score));
+      setFeedbackInput(result.data.feedback || '');
+      setAiSuggestion({
+        score: result.data.score,
+        recommendedStatus: result.data.recommendedStatus === 'Revisi' ? 'Revisi' : 'Sudah Dinilai',
+        reasoning: result.data.reasoning || '',
+      });
+      showToast(
+        `AI menyarankan nilai ${result.data.score}/${task.maxScore} untuk ${activeRow.student.fullName}. Silakan tinjau lalu klik Simpan Nilai.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Layanan penilaian AI sedang tidak tersedia.',
+        'error'
+      );
+    } finally {
+      setAiGradingSingle(false);
+    }
+  };
+
+  const handleAiGradeAllPending = async () => {
+    const pendingRows = rows.filter(
+      (r) => r.submission && (r.status === 'Terkumpul' || r.status === 'Terlambat')
+    );
+    if (pendingRows.length === 0) {
+      showToast('Tidak ada tugas terkumpul yang menunggu penilaian.', 'info');
+      return;
+    }
+
+    setAiGradingAll(true);
+    let successCount = 0;
+    try {
+      for (const row of pendingRows) {
+        if (!row.submission) continue;
+        const result = await postAiJson<{
+          score?: number;
+          recommendedStatus?: 'Sudah Dinilai' | 'Revisi';
+          feedback?: string;
+        }>(
+          '/api/tugas/grade-ai',
+          {
+            taskTitle: task.title,
+            taskDescription: task.description,
+            subjectName: task.subjectName,
+            paket: task.paket,
+            className: task.className,
+            maxScore: task.maxScore,
+            studentName: row.student.fullName,
+            answerText: row.submission.answerText,
+            attachmentNames: row.submission.attachments.map((a) => a.name),
+          },
+          { timeoutMs: 60_000, retries: 1 }
+        );
+
+        if (result.ok && result.data && typeof result.data.score === 'number') {
+          const recStatus = result.data.recommendedStatus === 'Revisi' ? 'Revisi' : 'Sudah Dinilai';
+          await onReview(row.submission.id, {
+            status: recStatus,
+            score: recStatus === 'Revisi' ? 0 : result.data.score,
+            feedback:
+              result.data.feedback || 'Jawaban telah diperiksa dan dinilai dengan bantuan AI.',
+            gradedBy: reviewerName,
+          });
+          successCount += 1;
+        }
+      }
+
+      if (successCount > 0) {
+        showToast(
+          `${successCount} tugas murid berhasil dinilai otomatis dengan AI!`,
+          'success'
+        );
+      } else {
+        showToast('Gagal menilai tugas secara otomatis dengan AI.', 'error');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Terjadi kendala saat penilaian massal AI.',
+        'error'
+      );
+    } finally {
+      setAiGradingAll(false);
+    }
+  };
+
   const filterChips: Array<{ key: FilterKey; label: string; count: number }> = [
     { key: 'Semua', label: 'Semua', count: rows.length },
     { key: 'Perlu Dinilai', label: 'Perlu Dinilai', count: stats.pendingReview },
@@ -314,6 +444,34 @@ export const TaskGradingView: React.FC<TaskGradingViewProps> = ({
             </div>
           </div>
         </div>
+
+        {stats.pendingReview > 0 && (
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                Ada <strong>{stats.pendingReview}</strong> pengumpulan tugas menunggu penilaian. Gunakan AI untuk menilai semuanya secara otomatis.
+              </span>
+            </p>
+            <button
+              type="button"
+              disabled={aiGradingAll || saving}
+              onClick={() => void handleAiGradeAllPending()}
+              className="min-h-[40px] px-4 rounded-xl bg-gradient-to-r from-emerald-700 to-amber-600 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm hover:brightness-105 disabled:opacity-60 whitespace-nowrap"
+            >
+              {aiGradingAll ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Wand2 className="w-4 h-4" />
+              )}
+              <span>
+                {aiGradingAll
+                  ? 'AI Sedang Menilai Semua...'
+                  : `Nilai Semua Tugas AI (${stats.pendingReview})`}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 2-Panel Grading Split View */}
@@ -511,6 +669,45 @@ export const TaskGradingView: React.FC<TaskGradingViewProps> = ({
 
                   {/* Grading Form */}
                   <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                    {/* AI Auto-Grade Assistant Bar */}
+                    <div className="rounded-xl border border-amber-300/60 dark:border-amber-700/50 bg-gradient-to-r from-emerald-50/80 via-white to-amber-50/80 dark:from-emerald-950/35 dark:via-slate-900 dark:to-amber-950/25 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>Penilaian Cepat dengan AI</span>
+                          </p>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                            AI membaca jawaban murid, memberi rekomendasi skor &amp; komentar umpan balik.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={aiGradingSingle || aiGradingAll || saving}
+                          onClick={() => void handleAiGradeSingle()}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {aiGradingSingle ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{aiGradingSingle ? 'Mengevaluasi...' : 'Nilai dengan AI'}</span>
+                        </button>
+                      </div>
+
+                      {aiSuggestion && (
+                        <div className="rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong className="text-emerald-800 dark:text-emerald-300">
+                              Catatan AI ({aiSuggestion.recommendedStatus}):{' '}
+                            </strong>
+                            {aiSuggestion.reasoning}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
                       <div className="sm:col-span-5">
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">

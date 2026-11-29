@@ -1,4 +1,10 @@
+import { getTenantStorageKey, InstitutionId } from '../lib/institution';
 import { ActivityGalleryPhoto, GallerySlotId } from '../types/siakad';
+import kbmPaketAImg from '../assets/images/kbm_paket_a_literasi_1795259573250.jpg';
+import kbmPaketBImg from '../assets/images/kbm_paket_b_sains_1795259572393.jpg';
+import kbmPaketCImg from '../assets/images/kbm_paket_c_diskusi_1795259572176.jpg';
+import kbmKelasOnlineImg from '../assets/images/kbm_kelas_online_1795259572173.jpg';
+import kbmKeterampilanP5Img from '../assets/images/kbm_keterampilan_p5_1795259573338.jpg';
 
 export const GALLERY_SLOT_IDS: GallerySlotId[] = [
   'slot_1',
@@ -27,7 +33,7 @@ export const DEFAULT_ACTIVITY_GALLERY_PHOTOS: ActivityGalleryPhoto[] = [
     caption:
       'Tutor membimbing warga belajar Paket A dalam membaca pemahaman dan latihan numerasi dasar secara hangat di ruang kelas.',
     paketLabel: 'Paket A',
-    imageUrl: '/src/assets/images/kbm_paket_a_literasi_1795259573250.jpg',
+    imageUrl: kbmPaketAImg,
     isCustom: false,
   },
   {
@@ -37,7 +43,7 @@ export const DEFAULT_ACTIVITY_GALLERY_PHOTOS: ActivityGalleryPhoto[] = [
     caption:
       'Warga belajar Paket B mengeksplorasi konsep geometri dan ilmu pengetahuan alam bersama tutor menggunakan alat peraga visual.',
     paketLabel: 'Paket B',
-    imageUrl: '/src/assets/images/kbm_paket_b_sains_1795259572393.jpg',
+    imageUrl: kbmPaketBImg,
     isCustom: false,
   },
   {
@@ -47,7 +53,7 @@ export const DEFAULT_ACTIVITY_GALLERY_PHOTOS: ActivityGalleryPhoto[] = [
     caption:
       'Pembelajaran kolaboratif warga belajar Paket C membahas studi kasus Kurikulum Merdeka dengan modul ajar dan perangkat digital.',
     paketLabel: 'Paket C',
-    imageUrl: '/src/assets/images/kbm_paket_c_diskusi_1795259572176.jpg',
+    imageUrl: kbmPaketCImg,
     isCustom: false,
   },
   {
@@ -57,7 +63,7 @@ export const DEFAULT_ACTIVITY_GALLERY_PHOTOS: ActivityGalleryPhoto[] = [
     caption:
       'Tutor memandu pembelajaran daring fleksibel lintas Paket A, B, dan C sehingga warga belajar tetap terhubung dari mana saja.',
     paketLabel: 'Kelas Online',
-    imageUrl: '/src/assets/images/kbm_kelas_online_1795259572173.jpg',
+    imageUrl: kbmKelasOnlineImg,
     isCustom: false,
   },
   {
@@ -65,9 +71,9 @@ export const DEFAULT_ACTIVITY_GALLERY_PHOTOS: ActivityGalleryPhoto[] = [
     slotIndex: 5,
     title: 'Workshop Projek P5 & Keterampilan Digital',
     caption:
-      'Kegiatan penguatan profil pelajar dan pemberdayaan keterampilan kewirausahaan kreatif bagi warga belajar PKBM Annur Karisma.',
+      'Kegiatan penguatan profil pelajar dan pemberdayaan keterampilan kewirausahaan kreatif bagi warga belajar pendidikan kesetaraan.',
     paketLabel: 'Projek P5',
-    imageUrl: '/src/assets/images/kbm_keterampilan_p5_1795259573338.jpg',
+    imageUrl: kbmKeterampilanP5Img,
     isCustom: false,
   },
 ];
@@ -85,10 +91,10 @@ export function mergeGalleryPhotosWithDefaults(
   return DEFAULT_ACTIVITY_GALLERY_PHOTOS.map((fallback) => {
     const remote = remoteMap.get(fallback.id);
     if (!remote) return fallback;
+    const rawUrl = typeof remote.imageUrl === 'string' ? remote.imageUrl.trim() : '';
+    const isStaleDevAssetPath = rawUrl.startsWith('/src/assets/images/');
     const validImage =
-      typeof remote.imageUrl === 'string' && remote.imageUrl.trim().length > 10
-        ? remote.imageUrl.trim()
-        : fallback.imageUrl;
+      rawUrl.length > 10 && !isStaleDevAssetPath ? rawUrl : fallback.imageUrl;
     return {
       ...fallback,
       title:
@@ -111,9 +117,11 @@ export function mergeGalleryPhotosWithDefaults(
   });
 }
 
-export function readCachedPublicGalleryPhotos(): ActivityGalleryPhoto[] {
+export function readCachedPublicGalleryPhotos(
+  institutionId: InstitutionId = 'annur_karisma'
+): ActivityGalleryPhoto[] {
   try {
-    const raw = localStorage.getItem(PUBLIC_GALLERY_CACHE_KEY);
+    const raw = localStorage.getItem(getTenantStorageKey(PUBLIC_GALLERY_CACHE_KEY, institutionId));
     if (!raw) return DEFAULT_ACTIVITY_GALLERY_PHOTOS;
     const parsed = JSON.parse(raw) as Array<Partial<ActivityGalleryPhoto> & { id: string }>;
     if (!Array.isArray(parsed)) return DEFAULT_ACTIVITY_GALLERY_PHOTOS;
@@ -123,9 +131,15 @@ export function readCachedPublicGalleryPhotos(): ActivityGalleryPhoto[] {
   }
 }
 
-export function writeCachedPublicGalleryPhotos(photos: ActivityGalleryPhoto[]): void {
+export function writeCachedPublicGalleryPhotos(
+  photos: ActivityGalleryPhoto[],
+  institutionId: InstitutionId = 'annur_karisma'
+): void {
   try {
-    localStorage.setItem(PUBLIC_GALLERY_CACHE_KEY, JSON.stringify(photos));
+    localStorage.setItem(
+      getTenantStorageKey(PUBLIC_GALLERY_CACHE_KEY, institutionId),
+      JSON.stringify(photos)
+    );
   } catch {
     // Ignore localStorage quota issues
   }

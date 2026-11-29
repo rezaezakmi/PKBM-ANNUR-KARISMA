@@ -101,6 +101,106 @@ export function replaceSectionInHtml(
   return [...before, replacementHtml.trim(), ...after].join('\n');
 }
 
+const AUTHOR_ROW_LABEL_REGEX =
+  /^(nama\s*)?(penyusun|guru\s*(mata\s*pelajaran|mapel|pengampu)?|pendidik(\s*\/\s*penyusun)?|tutor(\s*pengampu|\s*mapel)?|pengampu)$/i;
+
+/**
+ * Menjamin baris "Penyusun / Guru Mata Pelajaran" di tabel Identitas dokumen HTML
+ * selalu 100% konsisten dengan guru mata pelajaran resmi (tidak ada placeholder / nama salah).
+ */
+export function syncPenyusunInHtml(
+  fullHtml: string,
+  teacherName: string,
+  teacherNip?: string
+): string {
+  const cleanName = String(teacherName || '').trim();
+  if (!fullHtml.trim() || !cleanName || typeof DOMParser === 'undefined') {
+    return fullHtml;
+  }
+
+  const displayAuthor =
+    teacherNip && teacherNip.trim() && teacherNip.trim() !== '—'
+      ? `${cleanName} (NIP/ID: ${teacherNip.trim()})`
+      : cleanName;
+
+  // Bersihkan placeholder umum yang kadang ditulis AI
+  const sanitized = fullHtml.replace(
+    /\[(nama\s*(guru|pendidik|tutor|penyusun)|tutor\s*pengampu)\]/gi,
+    cleanName
+  );
+
+  const doc = new DOMParser().parseFromString(`<div>${sanitized}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return sanitized;
+
+  let updatedExistingRow = false;
+  const tables = Array.from(root.querySelectorAll('table'));
+
+  for (const table of tables) {
+    const rows = Array.from(table.querySelectorAll('tr'));
+    for (const row of rows) {
+      const cells = Array.from(row.querySelectorAll('td, th'));
+      if (cells.length < 2) continue;
+      const rawLabel = (cells[0].textContent || '')
+        .replace(/[:*]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (AUTHOR_ROW_LABEL_REGEX.test(rawLabel) || /penyusun/i.test(rawLabel)) {
+        // Jika 3 kolom (Label | : | Nilai), ubah kolom ke-3; jika 2 kolom, ubah kolom ke-2
+        const valueCell =
+          cells.length >= 3 && (cells[1].textContent || '').trim() === ':'
+            ? cells[2]
+            : cells[cells.length - 1];
+        valueCell.textContent = displayAuthor;
+        updatedExistingRow = true;
+      }
+    }
+    if (updatedExistingRow) break;
+  }
+
+  // Jika tabel Identitas pertama (biasanya di Bagian 1) belum memiliki baris Penyusun, tambahkan otomatis
+  if (!updatedExistingRow && tables.length > 0) {
+    const firstTable = tables[0];
+    const firstRows = Array.from(firstTable.querySelectorAll('tr'));
+    const looksLikeIdentityTable = firstRows.some((row) => {
+      const label = (row.cells?.[0]?.textContent || '').toLowerCase();
+      return (
+        label.includes('satuan pendidikan') ||
+        label.includes('mata pelajaran') ||
+        label.includes('program') ||
+        label.includes('fase')
+      );
+    });
+
+    if (looksLikeIdentityTable) {
+      const tbody = firstTable.querySelector('tbody') || firstTable;
+      const sampleRow = firstRows[0];
+      const colCount = sampleRow ? sampleRow.cells.length : 2;
+      const tr = doc.createElement('tr');
+
+      if (colCount >= 3 && (sampleRow.cells[1]?.textContent || '').trim() === ':') {
+        const tdLabel = doc.createElement('td');
+        tdLabel.innerHTML = '<strong>Penyusun / Guru Mata Pelajaran</strong>';
+        const tdColon = doc.createElement('td');
+        tdColon.textContent = ':';
+        const tdVal = doc.createElement('td');
+        tdVal.textContent = displayAuthor;
+        tr.append(tdLabel, tdColon, tdVal);
+      } else {
+        const tdLabel = doc.createElement('td');
+        tdLabel.innerHTML = '<strong>Penyusun / Guru Mata Pelajaran</strong>';
+        const tdVal = doc.createElement('td');
+        tdVal.textContent = displayAuthor;
+        tr.append(tdLabel, tdVal);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  return root.innerHTML;
+}
+
 interface RichTextA4EditorProps {
   schoolSettings: SchoolSettings;
   documentTitle: string;
@@ -460,13 +560,13 @@ export const RichTextA4Editor: React.FC<RichTextA4EditorProps> = ({
                     customInstruction
                   );
                 }}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-emerald-700/30 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                className="w-full min-h-[44px] px-3 rounded-xl border border-emerald-700/30 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${isRegeneratingSection ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 shrink-0 ${isRegeneratingSection ? 'animate-spin' : ''}`}
                 />
                 <span>
-                  {isRegeneratingSection ? 'Menyusun Ulang...' : 'Regenerate bagian ini'}
+                  {isRegeneratingSection ? 'Menyusun...' : 'Susun Ulang'}
                 </span>
               </button>
             </div>

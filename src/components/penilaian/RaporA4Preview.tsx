@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, FileCheck2, Loader2, Printer, Save } from 'lucide-react';
+import { Download, FileCheck2, Loader2, Printer, Save, Users } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { useToast } from '../../context/ToastContext';
 import { Student } from '../../types/siakad';
-import { generateRaporPdf } from '../../utils/academicPdfUtils';
+import { generateBatchClassRaporPdf, generateRaporPdf } from '../../utils/academicPdfUtils';
 import { A4DocumentSheet } from '../documents/A4DocumentPrinter';
 import { computeStudentAttendanceSummary, getPredicateMeta } from './gradeHelpers';
+import { PenilaianPrintJob, buildStudentRaporPdfParams } from './PenilaianExportModal';
 
 interface RaporA4PreviewProps {
   student: Student | null;
@@ -14,6 +15,7 @@ interface RaporA4PreviewProps {
   selectableStudents?: Student[];
   onSelectStudentId?: (id: string) => void;
   onChangeSemester: (sem: 'Ganjil' | 'Genap') => void;
+  onPrintClassRaporA4?: (job: PenilaianPrintJob) => void;
 }
 
 export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
@@ -23,10 +25,12 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
   selectableStudents = [],
   onSelectStudentId,
   onChangeSemester,
+  onPrintClassRaporA4,
 }) => {
   const {
     schoolSettings,
     classes,
+    students,
     teachers,
     subjects,
     gradeRecords,
@@ -42,6 +46,7 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
   const [homeroomNoteDraft, setHomeroomNoteDraft] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [exportingClassPdf, setExportingClassPdf] = useState(false);
 
   const studentClass = useMemo(
     () => classes.find((c) => c.id === student?.classId) || null,
@@ -207,6 +212,77 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
     }
   };
 
+  const classmates = useMemo(() => {
+    if (!student) return [];
+    return students
+      .filter((s) => s.classId === student.classId && s.status === 'Aktif')
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, 'id'));
+  }, [students, student]);
+
+  const handleDownloadClassPdf = async () => {
+    if (!student || classmates.length === 0) return;
+    setExportingClassPdf(true);
+    try {
+      const items = classmates.map((st) =>
+        buildStudentRaporPdfParams({
+          student: st,
+          semester,
+          city: city.trim() || 'Cianjur',
+          schoolSettings,
+          classes,
+          teachers,
+          subjects,
+          gradeRecords,
+          attendanceSessions,
+        })
+      );
+      const fileName = await generateBatchClassRaporPdf({
+        schoolSettings,
+        className: studentClass?.name || student.className || 'Kelas',
+        semester,
+        city: city.trim() || 'Cianjur',
+        items,
+      });
+      showToast(
+        `Rapor PDF 1 Kelas (${items.length} siswa) berhasil diunduh`,
+        'success',
+        fileName
+      );
+    } catch (err) {
+      showToast(
+        'Gagal mengunduh PDF Rapor Kelas',
+        'error',
+        err instanceof Error ? err.message : 'Silakan coba kembali.'
+      );
+    } finally {
+      setExportingClassPdf(false);
+    }
+  };
+
+  const handlePrintClassA4 = () => {
+    if (!student || classmates.length === 0 || !onPrintClassRaporA4) return;
+    const items = classmates.map((st) =>
+      buildStudentRaporPdfParams({
+        student: st,
+        semester,
+        city: city.trim() || 'Cianjur',
+        schoolSettings,
+        classes,
+        teachers,
+        subjects,
+        gradeRecords,
+        attendanceSessions,
+      })
+    );
+    onPrintClassRaporA4({
+      kind: 'class-rapor',
+      className: studentClass?.name || student.className || 'Kelas',
+      semester,
+      city: city.trim() || 'Cianjur',
+      items,
+    });
+  };
+
   if (!student) {
     return (
       <div className="rounded-2xl border border-dashed border-emerald-950/20 dark:border-white/15 bg-white dark:bg-slate-900 p-10 text-center">
@@ -239,7 +315,7 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
               className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-2 whitespace-nowrap"
             >
               <Printer className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              <span>Cetak Rapor</span>
+              <span>Cetak Rapor A4</span>
             </button>
             <button
               type="button"
@@ -248,8 +324,37 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
               className="min-h-[44px] px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-xs sm:text-sm font-bold shadow-sm hover:brightness-105 disabled:opacity-60 inline-flex items-center gap-2 whitespace-nowrap"
             >
               {exportingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{exportingPdf ? 'Menyusun PDF...' : 'Unduh PDF'}</span>
+              <span>{exportingPdf ? 'Menyusun PDF...' : 'Unduh PDF A4'}</span>
             </button>
+            {!isStudentRole && classmates.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadClassPdf()}
+                  disabled={exportingClassPdf}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-emerald-700/30 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 disabled:opacity-60 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+                >
+                  {exportingClassPdf ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Users className="w-4 h-4" />
+                  )}
+                  <span className="tabular-nums">
+                    {exportingClassPdf ? 'Menyusun...' : `PDF 1 Kelas (${classmates.length})`}
+                  </span>
+                </button>
+                {onPrintClassRaporA4 && (
+                  <button
+                    type="button"
+                    onClick={handlePrintClassA4}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Cetak 1 Kelas</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -341,7 +446,7 @@ export const RaporA4Preview: React.FC<RaporA4PreviewProps> = ({
       </section>
 
       {/* Authentic Paper A4 Rapor Sheet */}
-      <div className="rounded-2xl bg-slate-200/75 dark:bg-slate-950/75 p-3 sm:p-8 overflow-x-auto border border-emerald-950/10 dark:border-white/10">
+      <div className="rounded-2xl bg-slate-200/75 dark:bg-slate-950/75 p-3 sm:p-8 overflow-x-auto border border-emerald-950/10 dark:border-white/10 print:p-0 print:bg-transparent print:border-0 print:rounded-none print:overflow-visible">
         <A4DocumentSheet
           schoolSettings={schoolSettings}
           documentTitle="LAPORAN HASIL BELAJAR WARGA BELAJAR (RAPOR)"

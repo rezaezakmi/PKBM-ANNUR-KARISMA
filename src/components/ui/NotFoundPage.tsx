@@ -8,6 +8,7 @@ interface NotFoundPageProps {
   mode?: 'not-found' | 'forbidden';
   attemptedPath?: string;
   role: UserRole;
+  schoolName?: string;
   onNavigateDashboard: () => void;
   onNavigateRoute: (route: PageRoute) => void;
 }
@@ -16,6 +17,7 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
   mode = 'not-found',
   attemptedPath,
   role,
+  schoolName = 'PKBM',
   onNavigateDashboard,
   onNavigateRoute,
 }) => {
@@ -52,8 +54,8 @@ export const NotFoundPage: React.FC<NotFoundPageProps> = ({
 
         <p className="mt-3 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-lg mx-auto">
           {isForbidden
-            ? 'Menu atau halaman ini khusus untuk peran pengguna lain di PKBM Annur Karisma. Silakan kembali ke dasbor atau pilih menu yang sesuai dengan akun Anda.'
-            : 'Tautan yang Anda buka mungkin telah berpindah, salah ketik, atau belum tersedia pada SIAKAD PKBM Annur Karisma.'}
+            ? `Menu atau halaman ini khusus untuk peran pengguna lain di ${schoolName}. Silakan kembali ke dasbor atau pilih menu yang sesuai dengan akun Anda.`
+            : `Tautan yang Anda buka mungkin telah berpindah, salah ketik, atau belum tersedia pada SIAKAD ${schoolName}.`}
         </p>
 
         {attemptedPath && (

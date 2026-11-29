@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Legend,
   PolarAngleAxis,
@@ -15,17 +15,23 @@ import {
   BookOpenCheck,
   CalendarCheck2,
   CheckCircle2,
+  Download,
   FileText,
+  Loader2,
   TrendingUp,
 } from 'lucide-react';
 import { useData } from '../../context/DataContext';
+import { useToast } from '../../context/ToastContext';
 import { Student } from '../../types/siakad';
+import { generateRaporPdf } from '../../utils/academicPdfUtils';
+import { extractCityFromAddress } from '../../utils/pdfKopSuratUtils';
 import { CountUpNumber } from '../ui/CountUpNumber';
 import {
   computeStudentAttendanceSummary,
   getPredicateMeta,
   shortenSubjectName,
 } from './gradeHelpers';
+import { buildStudentRaporPdfParams } from './PenilaianExportModal';
 
 interface StudentRadarProfileProps {
   student: Student | null;
@@ -46,7 +52,10 @@ export const StudentRadarProfile: React.FC<StudentRadarProfileProps> = ({
   onChangeSemester,
   onOpenRapor,
 }) => {
-  const { subjects, gradeRecords, attendanceSessions } = useData();
+  const { schoolSettings, classes, teachers, subjects, gradeRecords, attendanceSessions } =
+    useData();
+  const { showToast } = useToast();
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const packageSubjects = useMemo(() => {
     if (!student) return [];
@@ -170,14 +179,56 @@ export const StudentRadarProfile: React.FC<StudentRadarProfileProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenRapor}
-          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-xs sm:text-sm font-bold shadow-sm hover:brightness-105 inline-flex items-center justify-center gap-2 whitespace-nowrap"
-        >
-          <FileText className="w-4 h-4 shrink-0" />
-          <span>Pratinjau &amp; Unduh Rapor A4</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={async () => {
+              if (!student) return;
+              setExportingPdf(true);
+              try {
+                const params = buildStudentRaporPdfParams({
+                  student,
+                  semester,
+                  city: extractCityFromAddress(schoolSettings.address),
+                  schoolSettings,
+                  classes,
+                  teachers,
+                  subjects,
+                  gradeRecords,
+                  attendanceSessions,
+                });
+                const fileName = await generateRaporPdf(params);
+                showToast('Rapor PDF (A4) berhasil diunduh', 'success', fileName);
+              } catch (err) {
+                showToast(
+                  'Gagal mengunduh PDF Rapor',
+                  'error',
+                  err instanceof Error ? err.message : 'Silakan coba kembali.'
+                );
+              } finally {
+                setExportingPdf(false);
+              }
+            }}
+            disabled={exportingPdf}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            {exportingPdf ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+            )}
+            <span>{exportingPdf ? 'Menyusun PDF...' : 'Unduh PDF A4'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenRapor}
+            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-xs sm:text-sm font-bold shadow-sm hover:brightness-105 inline-flex items-center justify-center gap-2 whitespace-nowrap"
+          >
+            <FileText className="w-4 h-4 shrink-0" />
+            <span>Pratinjau &amp; Cetak Rapor A4</span>
+          </button>
+        </div>
       </section>
 
       {/* 4 KPI Cards */}

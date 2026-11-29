@@ -32,6 +32,7 @@ import {
 import { useToast } from '../../context/ToastContext';
 import { EmptyState } from '../ui/EmptyState';
 import { CountUpNumber } from '../ui/CountUpNumber';
+import { TaskNotificationControl } from '../pwa/TaskNotificationControl';
 import { getStaggerItemProps, useAdaptiveMotion } from '../../config/animations';
 import {
   DisplaySubmissionStatus,
@@ -394,6 +395,9 @@ export const StudentTasksView: React.FC<StudentTasksViewProps> = ({
           </div>
         </div>
       </motion.section>
+
+      {/* Notifikasi Push Lokal Tugas Baru (PWA) */}
+      <TaskNotificationControl variant="banner" taskIds={myTasks.map((t) => t.id)} />
 
       {/* 4 Colorful Mini Cards */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">

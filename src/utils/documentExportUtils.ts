@@ -14,13 +14,22 @@ import {
   WidthType,
 } from 'docx';
 import { resolveSchoolLogo } from '../assets/branding';
-import { Classroom, SchoolSettings, Student, Teacher, TeachingAssignment } from '../types/siakad';
+import {
+  Classroom,
+  KopLineStyle,
+  SchoolSettings,
+  Student,
+  Teacher,
+  TeachingAssignment,
+} from '../types/siakad';
+import { inferInstitutionIdFromSchool, resolveFoundationName } from './pdfKopSuratUtils';
 
 export type AdminDocumentTemplateId =
   | 'surat_aktif'
   | 'daftar_rombel'
   | 'surat_tugas'
-  | 'biodata_murid';
+  | 'biodata_murid'
+  | 'lainnya';
 
 export interface ExportAdminDocumentParams {
   templateId: AdminDocumentTemplateId;
@@ -29,6 +38,8 @@ export interface ExportAdminDocumentParams {
   city: string;
   dateLabel?: string;
   schoolSettings: SchoolSettings;
+  kopLineStyle?: KopLineStyle;
+  signatureScale?: number;
   activeStudent?: Student;
   activeClass?: Classroom;
   studentsInActiveClass: Student[];
@@ -37,7 +48,14 @@ export interface ExportAdminDocumentParams {
   teacherLabel?: string;
   teacherName?: string;
   teacherNip?: string;
+  headmasterTitle?: string;
+  headmasterName?: string;
+  headmasterNip?: string;
   showTeacherSignature?: boolean;
+  openingText?: string;
+  customBodyText?: string;
+  closingText?: string;
+  includeStudentData?: boolean;
 }
 
 function getFormattedDateLabel(dateLabel?: string): string {
@@ -273,9 +291,9 @@ function makeGridWordTable(headers: string[], bodyRows: string[][], colWidths?: 
   });
 }
 
-export async function exportAdministrativeDocumentToWord(
+export async function buildAdministrativeDocumentDocxBlob(
   params: ExportAdminDocumentParams
-): Promise<void> {
+): Promise<{ blob: Blob; fileName: string; docTitle: string }> {
   const {
     templateId,
     documentTitle,
@@ -283,6 +301,8 @@ export async function exportAdministrativeDocumentToWord(
     city,
     dateLabel,
     schoolSettings,
+    kopLineStyle = 'classic_double',
+    signatureScale = 1.25,
     activeStudent,
     activeClass,
     studentsInActiveClass,
@@ -291,17 +311,41 @@ export async function exportAdministrativeDocumentToWord(
     teacherLabel = 'Wali Kelas / Tutor',
     teacherName = '',
     teacherNip = '',
+    headmasterTitle,
+    headmasterName,
+    headmasterNip,
     showTeacherSignature = false,
+    openingText,
+    customBodyText = '',
+    closingText,
+    includeStudentData = false,
   } = params;
+
+  const institutionId = inferInstitutionIdFromSchool(schoolSettings);
+  const foundationName = resolveFoundationName(schoolSettings);
+  const clampedSigScale = Math.min(1.6, Math.max(0.85, signatureScale));
+  const sigTargetHeight = Math.round(58 * clampedSigScale);
+  const sigMaxWidth = Math.round(150 * clampedSigScale);
+
+  const kopBottomBorder =
+    kopLineStyle === 'none'
+      ? { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+      : kopLineStyle === 'modern_accent'
+        ? { style: BorderStyle.THICK_THIN_MEDIUM_GAP, size: 18, color: '065F46' }
+        : kopLineStyle === 'single_bold'
+          ? { style: BorderStyle.SINGLE, size: 20, color: '000000' }
+          : kopLineStyle === 'double_slim'
+            ? { style: BorderStyle.DOUBLE, size: 8, color: '000000' }
+            : { style: BorderStyle.TRIPLE, size: 14, color: '000000' };
 
   const formattedDate = getFormattedDateLabel(dateLabel);
   const [letterheadInfo, logoInfo, headmasterSigInfo, teacherSigInfo] = await Promise.all([
     schoolSettings.letterheadUrl
       ? loadImageForDocx(schoolSettings.letterheadUrl, 1200)
       : Promise.resolve(null),
-    loadImageForDocx(resolveSchoolLogo(schoolSettings.logoUrl), 320),
-    loadImageForDocx(schoolSettings.headmasterSignatureUrl, 400),
-    loadImageForDocx(schoolSettings.teacherSignatureUrl, 400),
+    loadImageForDocx(resolveSchoolLogo(schoolSettings.logoUrl, institutionId), 320),
+    loadImageForDocx(schoolSettings.headmasterSignatureUrl, 480),
+    loadImageForDocx(schoolSettings.teacherSignatureUrl, 480),
   ]);
 
   const headerTextParagraphs = [
@@ -310,7 +354,7 @@ export async function exportAdministrativeDocumentToWord(
       spacing: { after: 20 },
       children: [
         new TextRun({
-          text: 'YAYASAN PENDIDIKAN MASYARAKAT ANNUR KARISMA',
+          text: foundationName,
           bold: true,
           size: 24,
           font: FORMAL_FONT,
@@ -381,7 +425,7 @@ export async function exportAdministrativeDocumentToWord(
             top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
             left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
             right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
-            bottom: { style: BorderStyle.DOUBLE, size: 12, color: '000000' },
+            bottom: kopBottomBorder,
             insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
             insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
           },
@@ -416,7 +460,7 @@ export async function exportAdministrativeDocumentToWord(
           top: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
           left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
           right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
-          bottom: { style: BorderStyle.DOUBLE, size: 12, color: '000000' },
+          bottom: kopBottomBorder,
           insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
           insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
         },
@@ -490,21 +534,42 @@ export async function exportAdministrativeDocumentToWord(
     );
   }
 
+  const pushJustifiedParagraphs = (raw: string, beforeFirst = 0, afterLast = 180) => {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    lines.forEach((para, idx) => {
+      bodyChildren.push(
+        new Paragraph({
+          alignment: AlignmentType.JUSTIFIED,
+          indent: { firstLine: 567 },
+          spacing: {
+            before: idx === 0 ? beforeFirst : 0,
+            after: idx === lines.length - 1 ? afterLast : 140,
+            line: FORMAL_LINE_SPACING,
+          },
+          children: [
+            new TextRun({
+              text: para,
+              size: 24,
+              font: FORMAL_FONT,
+              color: '000000',
+            }),
+          ],
+        })
+      );
+    });
+  };
+
   if (templateId === 'surat_aktif' && activeStudent) {
+    pushJustifiedParagraphs(
+      openingText?.trim() ||
+        `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
+      0,
+      180
+    );
     bodyChildren.push(
-      new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: { firstLine: 567 },
-        spacing: { after: 180, line: FORMAL_LINE_SPACING },
-        children: [
-          new TextRun({
-            text: `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
-            size: 24,
-            font: FORMAL_FONT,
-            color: '000000',
-          }),
-        ],
-      }),
       makeKeyValueWordTable(
         [
           ['Nama Lengkap', activeStudent.fullName],
@@ -516,33 +581,19 @@ export async function exportAdministrativeDocumentToWord(
           ['Alamat', activeStudent.address || '-'],
         ],
         false
-      ),
-      new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: { firstLine: 567 },
-        spacing: { before: 200, after: 140, line: FORMAL_LINE_SPACING },
-        children: [
-          new TextRun({
-            text: `Adalah benar tercatat sebagai Warga Belajar berstatus ${activeStudent.status} pada ${schoolSettings.schoolName} Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}.`,
-            size: 24,
-            font: FORMAL_FONT,
-            color: '000000',
-          }),
-        ],
-      }),
-      new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: { firstLine: 567 },
-        spacing: { after: 220, line: FORMAL_LINE_SPACING },
-        children: [
-          new TextRun({
-            text: 'Demikian surat keterangan ini dibuat dengan sebenarnya agar dapat dipergunakan sebagaimana mestinya.',
-            size: 24,
-            font: FORMAL_FONT,
-            color: '000000',
-          }),
-        ],
-      })
+      )
+    );
+    pushJustifiedParagraphs(
+      customBodyText?.trim() ||
+        `Adalah benar tercatat sebagai Warga Belajar berstatus ${activeStudent.status} pada ${schoolSettings.schoolName} Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}.`,
+      200,
+      140
+    );
+    pushJustifiedParagraphs(
+      closingText?.trim() ||
+        'Demikian surat keterangan ini dibuat dengan sebenarnya agar dapat dipergunakan sebagaimana mestinya.',
+      0,
+      220
     );
   } else if (templateId === 'biodata_murid' && activeStudent) {
     bodyChildren.push(
@@ -550,7 +601,9 @@ export async function exportAdministrativeDocumentToWord(
         spacing: { after: 160, line: FORMAL_LINE_SPACING },
         children: [
           new TextRun({
-            text: `Data Pokok Warga Belajar Pendidikan Kesetaraan — Tahun Ajaran ${schoolSettings.academicYear}`,
+            text:
+              openingText?.trim() ||
+              `Data Pokok Warga Belajar Pendidikan Kesetaraan — Tahun Ajaran ${schoolSettings.academicYear}`,
             size: 24,
             italics: true,
             font: FORMAL_FONT,
@@ -575,6 +628,9 @@ export async function exportAdministrativeDocumentToWord(
         true
       )
     );
+    if (closingText?.trim()) {
+      pushJustifiedParagraphs(closingText, 180, 140);
+    }
   } else if (templateId === 'daftar_rombel' && activeClass) {
     bodyChildren.push(
       makeKeyValueWordTable(
@@ -603,21 +659,17 @@ export async function exportAdministrativeDocumentToWord(
         [7, 17, 36, 8, 14, 18]
       )
     );
+    if (closingText?.trim()) {
+      pushJustifiedParagraphs(closingText, 180, 140);
+    }
   } else if (templateId === 'surat_tugas' && activeTeacher) {
+    pushJustifiedParagraphs(
+      openingText?.trim() ||
+        `Kepala ${schoolSettings.schoolName} menugaskan kepada pendidik / tutor di bawah ini untuk melaksanakan kegiatan pembelajaran tutorial pada Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}:`,
+      0,
+      160
+    );
     bodyChildren.push(
-      new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: { firstLine: 567 },
-        spacing: { after: 160, line: FORMAL_LINE_SPACING },
-        children: [
-          new TextRun({
-            text: `Kepala ${schoolSettings.schoolName} menugaskan kepada pendidik / tutor di bawah ini untuk melaksanakan kegiatan pembelajaran tutorial pada Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}:`,
-            size: 24,
-            font: FORMAL_FONT,
-            color: '000000',
-          }),
-        ],
-      }),
       makeKeyValueWordTable(
         [
           ['Nama Tutor', activeTeacher.fullName],
@@ -638,21 +690,44 @@ export async function exportAdministrativeDocumentToWord(
             ])
           : [['-', 'Belum ada penugasan kelas untuk tutor ini.', '-', '-']],
         [8, 34, 30, 28]
-      ),
-      new Paragraph({
-        alignment: AlignmentType.JUSTIFIED,
-        indent: { firstLine: 567 },
-        spacing: { before: 200, after: 140, line: FORMAL_LINE_SPACING },
-        children: [
-          new TextRun({
-            text: 'Demikian surat tugas ini ditetapkan agar dilaksanakan dengan penuh tanggung jawab.',
-            size: 24,
-            font: FORMAL_FONT,
-            color: '000000',
-          }),
-        ],
-      })
+      )
     );
+    pushJustifiedParagraphs(
+      closingText?.trim() ||
+        'Demikian surat tugas ini ditetapkan agar dilaksanakan dengan penuh tanggung jawab.',
+      200,
+      140
+    );
+  } else if (templateId === 'lainnya') {
+    if (includeStudentData && activeStudent) {
+      pushJustifiedParagraphs(
+        openingText?.trim() ||
+          `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
+        0,
+        180
+      );
+      bodyChildren.push(
+        makeKeyValueWordTable(
+          [
+            ['Nama Lengkap', activeStudent.fullName],
+            ['NIS / NISN', `${activeStudent.nis} / ${activeStudent.nisn || '-'}`],
+            ['Jenis Kelamin', activeStudent.gender === 'L' ? 'Laki-laki' : 'Perempuan'],
+            ['Program Kesetaraan', activeStudent.paket],
+            ['Kelas / Rombel', activeStudent.className],
+            ['Nama Orang Tua / Wali', activeStudent.guardianName || '-'],
+            ['Alamat', activeStudent.address || '-'],
+          ],
+          false
+        )
+      );
+    }
+
+    if (customBodyText?.trim()) {
+      pushJustifiedParagraphs(customBodyText, includeStudentData && activeStudent ? 200 : 0, 140);
+    }
+    if (closingText?.trim()) {
+      pushJustifiedParagraphs(closingText, 0, 220);
+    }
   }
 
   // Blok Tanda Tangan Resmi (Times New Roman 12pt)
@@ -700,15 +775,16 @@ export async function exportAdministrativeDocumentToWord(
                               type: teacherSigInfo.type,
                               transformation: {
                                 width: Math.min(
-                                  130,
+                                  sigMaxWidth,
                                   Math.max(
-                                    60,
+                                    75,
                                     Math.round(
-                                      52 * (teacherSigInfo.width / Math.max(1, teacherSigInfo.height))
+                                      sigTargetHeight *
+                                        (teacherSigInfo.width / Math.max(1, teacherSigInfo.height))
                                     )
                                   )
                                 ),
-                                height: 52,
+                                height: sigTargetHeight,
                               },
                             }),
                           ],
@@ -785,7 +861,7 @@ export async function exportAdministrativeDocumentToWord(
                 spacing: { after: headmasterSigInfo ? 80 : 720, line: 300 },
                 children: [
                   new TextRun({
-                    text: `Kepala ${schoolSettings.schoolName}`,
+                    text: headmasterTitle?.trim() || `Kepala ${schoolSettings.schoolName}`,
                     bold: true,
                     size: 24,
                     font: FORMAL_FONT,
@@ -803,17 +879,17 @@ export async function exportAdministrativeDocumentToWord(
                           type: headmasterSigInfo.type,
                           transformation: {
                             width: Math.min(
-                              140,
+                              sigMaxWidth + 10,
                               Math.max(
-                                60,
+                                80,
                                 Math.round(
-                                  54 *
+                                  (sigTargetHeight + 2) *
                                     (headmasterSigInfo.width /
                                       Math.max(1, headmasterSigInfo.height))
                                 )
                               )
                             ),
-                            height: 54,
+                            height: sigTargetHeight + 2,
                           },
                         }),
                       ],
@@ -824,7 +900,7 @@ export async function exportAdministrativeDocumentToWord(
                 spacing: { line: 280 },
                 children: [
                   new TextRun({
-                    text: schoolSettings.headmasterName,
+                    text: headmasterName?.trim() || schoolSettings.headmasterName,
                     bold: true,
                     underline: { type: UnderlineType.SINGLE },
                     size: 24,
@@ -837,7 +913,10 @@ export async function exportAdministrativeDocumentToWord(
                 spacing: { line: 280 },
                 children: [
                   new TextRun({
-                    text: schoolSettings.headmasterNip ? `NIP. ${schoolSettings.headmasterNip}` : '',
+                    text:
+                      (headmasterNip !== undefined ? headmasterNip : schoolSettings.headmasterNip)
+                        ? `NIP. ${headmasterNip !== undefined ? headmasterNip : schoolSettings.headmasterNip}`
+                        : '',
                     size: 22,
                     font: FORMAL_FONT,
                     color: '000000',
@@ -858,11 +937,15 @@ export async function exportAdministrativeDocumentToWord(
       {
         properties: {
           page: {
+            size: {
+              width: 11906, // A4 210mm in twips
+              height: 16838, // A4 297mm in twips
+            },
             margin: {
               top: 1134, // 2.0 cm
               right: 1134, // 2.0 cm
               bottom: 1134, // 2.0 cm
-              left: 1417, // 2.5 cm (standar surat dinas)
+              left: 1417, // 2.5 cm (standar tata naskah dinas)
             },
           },
         },
@@ -876,7 +959,25 @@ export async function exportAdministrativeDocumentToWord(
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_|_$/g, '');
-  triggerBlobDownload(blob, `${safeSlug || 'dokumen'}_${schoolSettings.schoolName.replace(/\s+/g, '_')}.docx`);
+  const fileName = `${safeSlug || 'dokumen'}_${schoolSettings.schoolName.replace(/\s+/g, '_')}.docx`;
+  const cleanNumber = documentNumber.trim() ? ` (${documentNumber.trim()})` : '';
+  const recipientSuffix =
+    activeStudent?.fullName
+      ? ` - ${activeStudent.fullName}`
+      : activeTeacher?.fullName
+        ? ` - ${activeTeacher.fullName}`
+        : activeClass?.name
+          ? ` - ${activeClass.name}`
+          : '';
+  const docTitle = `${documentTitle.trim() || 'Surat Resmi'}${recipientSuffix}${cleanNumber}`.slice(0, 140);
+  return { blob, fileName, docTitle };
+}
+
+export async function exportAdministrativeDocumentToWord(
+  params: ExportAdminDocumentParams
+): Promise<void> {
+  const { blob, fileName } = await buildAdministrativeDocumentDocxBlob(params);
+  triggerBlobDownload(blob, fileName);
 }
 
 export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentParams): void {
@@ -895,12 +996,20 @@ export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentP
     teacherLabel = 'Wali Kelas / Tutor',
     teacherName = '',
     teacherNip = '',
+    headmasterTitle,
+    headmasterName,
+    headmasterNip,
     showTeacherSignature = false,
+    openingText,
+    customBodyText = '',
+    closingText,
+    includeStudentData = false,
   } = params;
 
+  const foundationName = resolveFoundationName(schoolSettings);
   const formattedDate = getFormattedDateLabel(dateLabel);
   const aoa: Array<Array<string | number>> = [
-    ['YAYASAN PENDIDIKAN MASYARAKAT ANNUR KARISMA'],
+    [foundationName],
     [schoolSettings.schoolName.toUpperCase()],
     ['PROGRAM KESETARAAN PAKET A (SD) · PAKET B (SMP) · PAKET C (SMA)'],
     [schoolSettings.address],
@@ -925,7 +1034,8 @@ export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentP
   if (templateId === 'surat_aktif' && activeStudent) {
     aoa.push(
       [
-        `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
+        openingText?.trim() ||
+          `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
       ],
       [],
       ['Nama Lengkap', ':', activeStudent.fullName],
@@ -937,13 +1047,20 @@ export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentP
       ['Alamat', ':', activeStudent.address || '-'],
       [],
       [
-        `Adalah benar tercatat sebagai Warga Belajar berstatus ${activeStudent.status} pada ${schoolSettings.schoolName} Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}.`,
+        customBodyText?.trim() ||
+          `Adalah benar tercatat sebagai Warga Belajar berstatus ${activeStudent.status} pada ${schoolSettings.schoolName} Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}.`,
       ],
-      ['Demikian surat keterangan ini dibuat dengan sebenarnya agar dapat dipergunakan sebagaimana mestinya.']
+      [
+        closingText?.trim() ||
+          'Demikian surat keterangan ini dibuat dengan sebenarnya agar dapat dipergunakan sebagaimana mestinya.',
+      ]
     );
   } else if (templateId === 'biodata_murid' && activeStudent) {
     aoa.push(
-      [`Data Pokok Warga Belajar Pendidikan Kesetaraan — Tahun Ajaran ${schoolSettings.academicYear}`],
+      [
+        openingText?.trim() ||
+          `Data Pokok Warga Belajar Pendidikan Kesetaraan — Tahun Ajaran ${schoolSettings.academicYear}`,
+      ],
       [],
       ['Keterangan', 'Nilai Data'],
       ['Nomor Induk Siswa (NIS)', activeStudent.nis],
@@ -983,7 +1100,8 @@ export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentP
   } else if (templateId === 'surat_tugas' && activeTeacher) {
     aoa.push(
       [
-        `Kepala ${schoolSettings.schoolName} menugaskan kepada pendidik / tutor berikut untuk Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}:`,
+        openingText?.trim() ||
+          `Kepala ${schoolSettings.schoolName} menugaskan kepada pendidik / tutor berikut untuk Tahun Ajaran ${schoolSettings.academicYear} Semester ${schoolSettings.semester}:`,
       ],
       [],
       ['Nama Tutor', ':', activeTeacher.fullName],
@@ -999,26 +1117,61 @@ export function exportAdministrativeDocumentToExcel(params: ExportAdminDocumentP
         aoa.push([idx + 1, asg.subjectName, asg.className, `${asg.scheduleDay}, ${asg.scheduleTime}`]);
       });
     }
-    aoa.push([], ['Demikian surat tugas ini ditetapkan agar dilaksanakan dengan penuh tanggung jawab.']);
+    aoa.push([
+      ],
+      [
+        closingText?.trim() ||
+          'Demikian surat tugas ini ditetapkan agar dilaksanakan dengan penuh tanggung jawab.',
+      ]);
     colWidths = [{ wch: 24 }, { wch: 28 }, { wch: 28 }, { wch: 26 }];
+  } else if (templateId === 'lainnya') {
+    if (includeStudentData && activeStudent) {
+      aoa.push(
+        [
+          openingText?.trim() ||
+            `Yang bertanda tangan di bawah ini, Kepala ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}), menerangkan dengan sesungguhnya bahwa:`,
+        ],
+        [],
+        ['Nama Lengkap', ':', activeStudent.fullName],
+        ['NIS / NISN', ':', `${activeStudent.nis} / ${activeStudent.nisn || '-'}`],
+        ['Jenis Kelamin', ':', activeStudent.gender === 'L' ? 'Laki-laki' : 'Perempuan'],
+        ['Program Kesetaraan', ':', activeStudent.paket],
+        ['Kelas / Rombel', ':', activeStudent.className],
+        ['Nama Orang Tua / Wali', ':', activeStudent.guardianName || '-'],
+        ['Alamat', ':', activeStudent.address || '-'],
+        []
+      );
+    }
+
+    const paragraphs = customBodyText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+    paragraphs.forEach((para) => {
+      aoa.push([para]);
+    });
+    if (closingText?.trim()) {
+      aoa.push([closingText.trim()]);
+    }
   }
+
+  const hmTitle = headmasterTitle?.trim() || `Kepala ${schoolSettings.schoolName}`;
+  const hmName = headmasterName?.trim() || schoolSettings.headmasterName;
+  const hmNip = headmasterNip !== undefined ? headmasterNip : schoolSettings.headmasterNip || '';
 
   aoa.push(
     [],
     showTeacherSignature
       ? ['Mengetahui,', '', '', `${city}, ${formattedDate}`]
       : [`Tahun Ajaran ${schoolSettings.academicYear} · Semester ${schoolSettings.semester}`, '', '', `${city}, ${formattedDate}`],
-    showTeacherSignature
-      ? [teacherLabel, '', '', `Kepala ${schoolSettings.schoolName}`]
-      : ['', '', '', `Kepala ${schoolSettings.schoolName}`],
+    showTeacherSignature ? [teacherLabel, '', '', hmTitle] : ['', '', '', hmTitle],
     [],
     [],
+    showTeacherSignature ? [teacherName || '-', '', '', hmName] : ['', '', '', hmName],
     showTeacherSignature
-      ? [teacherName || '-', '', '', schoolSettings.headmasterName]
-      : ['', '', '', schoolSettings.headmasterName],
-    showTeacherSignature
-      ? [teacherNip ? `NIP. ${teacherNip}` : '', '', '', schoolSettings.headmasterNip ? `NIP. ${schoolSettings.headmasterNip}` : '']
-      : ['', '', '', schoolSettings.headmasterNip ? `NIP. ${schoolSettings.headmasterNip}` : '']
+      ? [teacherNip ? `NIP. ${teacherNip}` : '', '', '', hmNip ? `NIP. ${hmNip}` : '']
+      : ['', '', '', hmNip ? `NIP. ${hmNip}` : '']
   );
 
   const worksheet = XLSX.utils.aoa_to_sheet(aoa);

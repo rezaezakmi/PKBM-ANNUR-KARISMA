@@ -335,7 +335,7 @@ app.get('/api/perangkat-ajar/status', (_req, res) => {
 
 const DOC_TYPE_STRUCTURES: Record<string, string> = {
   MODUL_AJAR: `Buat MODUL AJAR / RPP KURIKULUM MERDEKA KESETARAAN (PKBM) yang SANGAT LENGKAP dan siap pakai dengan urutan bagian persis sebagai berikut (gunakan tag <h3> untuk setiap judul bagian agar mudah diidentifikasi dan di-regenerate per bagian):
-1. <h3>1. Identitas Modul</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Topik/Materi, Tahun Ajaran & Semester, Jumlah Pertemuan, Alokasi Waktu, Penyusun)
+1. <h3>1. Identitas Modul</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Topik/Materi, Tahun Ajaran & Semester, Jumlah Pertemuan, Alokasi Waktu, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Kompetensi Awal</h3> (Deskripsi pengetahuan/keterampilan prasyarat warga belajar)
 3. <h3>3. Dimensi Profil Lulusan (8 Dimensi)</h3> (Tabel berisi dimensi yang dipilih beserta bentuk penerapannya dalam pembelajaran dari 8 dimensi: Keimanan & Ketakwaan terhadap Tuhan YME, Kewargaan, Penalaran Kritis, Kreativitas, Kolaborasi, Kemandirian, Kesehatan, Komunikasi)
 4. <h3>4. Sarana dan Prasarana</h3> (Alat, bahan, sumber belajar kontekstual PKBM, media digital/cetak)
@@ -354,36 +354,36 @@ const DOC_TYPE_STRUCTURES: Record<string, string> = {
 17. <h3>17. Daftar Pustaka</h3> (Referensi resmi Kurikulum Merdeka / Kemendikbudristek / sumber relevan)`,
 
   CP: `Buat dokumen CAPAIAN PEMBELAJARAN (CP) KURIKULUM MERDEKA KESETARAAN dengan bagian <h3>:
-1. <h3>1. Identitas Capaian Pembelajaran</h3> (Tabel identitas PKBM, Paket/Fase, Mapel)
+1. <h3>1. Identitas Capaian Pembelajaran</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Tahun Ajaran & Semester, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Rasional Mata Pelajaran</h3> (Keterkaitan dengan Pembelajaran Mendalam dan 8 Dimensi Profil Lulusan)
 3. <h3>3. Tujuan Mata Pelajaran</h3>
 4. <h3>4. Karakteristik Mata Pelajaran</h3> (Tabel elemen dan deskripsi)
 5. <h3>5. Capaian Pembelajaran Fase</h3> (Rumusan CP utuh serta pemetaan per elemen kompetensi)`,
 
   TP_ATP: `Buat dokumen TUJUAN PEMBELAJARAN & ALUR TUJUAN PEMBELAJARAN (TP/ATP) dengan bagian <h3>:
-1. <h3>1. Identitas TP dan ATP</h3>
+1. <h3>1. Identitas TP dan ATP</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Topik/Materi, Tahun Ajaran & Semester, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Rasional Alur Pembelajaran Mendalam</h3> (Integrasi Mindful, Meaningful, Joyful Learning & 8 Dimensi Profil Lulusan)
 3. <h3>3. Pemetaan Elemen, CP, dan Tujuan Pembelajaran</h3> (Tabel berisi Elemen, Capaian Pembelajaran, Kompetensi, Lingkup Materi, Rumusan TP)
 4. <h3>4. Alur Tujuan Pembelajaran (ATP) Per Pertemuan</h3> (Tabel urut kode TP, Alur Tujuan, Dimensi Profil Lulusan, Alokasi JP, Bentuk Asesmen)`,
 
   KKTP: `Buat dokumen KRITERIA KETERCAPAIAN TUJUAN PEMBELAJARAN (KKTP) dengan bagian <h3>:
-1. <h3>1. Identitas KKTP</h3>
+1. <h3>1. Identitas KKTP</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Topik/Materi, Tahun Ajaran & Semester, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Pendekatan Kriteria Ketercapaian</h3>
 3. <h3>3. Rubrik Penilaian 4 Tingkat</h3> (Tabel kriteria dengan 4 kolom level: Baru Berkembang, Layak, Cakap, Mahir)
 4. <h3>4. Interval Nilai dan Tindak Lanjut</h3> (Tabel rentang nilai 0-100, predikat, dan strategi remedial/pengayaan)`,
 
   PROTA: `Buat dokumen PROGRAM TAHUNAN (PROTA) PKBM dengan bagian <h3>:
-1. <h3>1. Identitas Program Tahunan</h3>
+1. <h3>1. Identitas Program Tahunan</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Tahun Ajaran, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Rekapitulasi Minggu Efektif</h3> (Tabel rincian minggu efektif Semester Ganjil & Genap)
 3. <h3>3. Matriks Program Tahunan</h3> (Tabel lengkap berisi Semester, No, Tujuan Pembelajaran / Materi Pokok, Pendekatan Pembelajaran Mendalam, Alokasi Waktu JP, Keterangan)`,
 
   PROSEM: `Buat dokumen PROGRAM SEMESTER (PROSEM) PKBM dengan bagian <h3>:
-1. <h3>1. Identitas Program Semester</h3>
+1. <h3>1. Identitas Program Semester</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Tahun Ajaran & Semester, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Perhitungan Jam Efektif Semester</h3>
 3. <h3>3. Distribusi Materi dan Jadwal Mingguan</h3> (Tabel berisi No, Materi/TP, JP, dan kolom ceklis distribusi bulan & minggu ke-1 s.d. ke-4)`,
 
   KALDIK: `Buat dokumen KALENDER PENDIDIKAN PKBM dengan bagian <h3>:
-1. <h3>1. Identitas Kalender Pendidikan</h3>
+1. <h3>1. Identitas Kalender Pendidikan</h3> (Tabel 2 kolom berisi: Satuan Pendidikan, Program/Fase, Kelas/Rombel, Mata Pelajaran, Tahun Ajaran & Semester, Penyusun / Guru Mata Pelajaran)
 2. <h3>2. Ketentuan Umum Kegiatan Akademik Kesetaraan</h3>
 3. <h3>3. Matriks Kegiatan Akademik Semester</h3> (Tabel berisi Bulan, Tanggal Perkiraan, Uraian Kegiatan Pembelajaran/Tutorial/Asesmen/Uji Kesetaraan, Keterangan)
 4. <h3>4. Rekapitulasi Hari Efektif Belajar dan Libur</h3>`,
@@ -405,6 +405,7 @@ app.post('/api/perangkat-ajar/generate', async (req, res) => {
       semester = 'Ganjil',
       schoolName = 'PKBM ANNUR KARISMA',
       teacherName = 'Tutor Pengampu',
+      teacherNip = '',
       pendekatan = ['Mindful Learning', 'Meaningful Learning', 'Joyful Learning'],
       dimensiProfil = [
         'Keimanan dan Ketakwaan',
@@ -425,6 +426,10 @@ app.post('/api/perangkat-ajar/generate', async (req, res) => {
 
     const ai = getGeminiClient();
     const structureGuide = DOC_TYPE_STRUCTURES[docType] || DOC_TYPE_STRUCTURES.MODUL_AJAR;
+    const teacherDisplay =
+      String(teacherNip || '').trim() && String(teacherNip).trim() !== '—'
+        ? `${String(teacherName).trim()} (NIP/ID: ${String(teacherNip).trim()})`
+        : String(teacherName).trim();
 
     const systemInstruction = `Anda adalah ahli kurikulum pendidikan kesetaraan Indonesia (PKBM Paket A, B, dan C) dan pengembang perangkat ajar Kurikulum Merdeka berbasis Pembelajaran Mendalam (Deep Learning: Mindful, Meaningful, Joyful Learning) serta 8 Dimensi Profil Lulusan (keimanan dan ketakwaan terhadap Tuhan YME, kewargaan, penalaran kritis, kreativitas, kolaborasi, kemandirian, kesehatan, komunikasi).
 
@@ -432,7 +437,8 @@ ATURAN FORMAT OUTPUT (WAJIB):
 1. Keluarkan HANYA potongan HTML bersih siap render di dalam editor dokumen A4 (JANGAN bungkus dengan <html>, <body>, <head>, atau markdown code fence \`\`\`html).
 2. Gunakan tag semantik yang rapi: <h3> untuk judul bab/bagian, <h4> untuk subbagian, <p> untuk paragraf, <ul>/<ol> dengan <li> untuk daftar, <strong> untuk penekanan, dan <table> dengan <thead><tr><th> dan <tbody><tr><td> untuk tabel terstruktur.
 3. Jangan membuat kop surat sekolah atau blok tanda tangan di output karena sudah dipasang otomatis oleh template A4 aplikasi.
-4. Gunakan Bahasa Indonesia baku, pedagogis, konkret, operasional, dan kontekstual bagi warga belajar PKBM.`;
+4. Gunakan Bahasa Indonesia baku, pedagogis, konkret, operasional, dan kontekstual bagi warga belajar PKBM.
+5. KONSISTENSI PENYUSUN (MUTLAK): Pada tabel Identitas di Bagian 1, WAJIB cantumkan baris "Penyusun / Guru Mata Pelajaran" dengan nilai PERSIS "${teacherDisplay}". DILARANG KERAS menulis placeholder seperti "[Nama Guru]", "Tutor Pengampu", atau mengganti nama penyusun dengan nama guru lain.`;
 
     const prompt = `Susun perangkat ajar resmi dengan rincian berikut:
 - Jenis Dokumen: ${docType}
@@ -444,7 +450,7 @@ ATURAN FORMAT OUTPUT (WAJIB):
 - Tahun Ajaran / Semester: ${academicYear} / ${semester}
 - Jumlah Pertemuan: ${jumlahPertemuan} pertemuan
 - Alokasi Waktu per Pertemuan: ${alokasiWaktu}
-- Pendidik / Penyusun: ${teacherName}
+- Penyusun / Guru Mata Pelajaran (WAJIB PERSIS): ${teacherDisplay}
 - Pendekatan Pembelajaran Mendalam: ${Array.isArray(pendekatan) ? pendekatan.join(', ') : pendekatan}
 - Dimensi Profil Lulusan Fokus: ${Array.isArray(dimensiProfil) ? dimensiProfil.join(', ') : dimensiProfil}
 ${deskripsiTambahan ? `- Catatan Konteks Khusus: ${deskripsiTambahan}` : ''}
@@ -487,8 +493,15 @@ app.post('/api/perangkat-ajar/regenerate-section', async (req, res) => {
     const {
       docType = 'MODUL_AJAR',
       paket = 'Paket C',
+      fase = '',
+      kelas = '',
       mapel = '',
       materi = '',
+      academicYear = '',
+      semester = '',
+      schoolName = 'PKBM ANNUR KARISMA',
+      teacherName = '',
+      teacherNip = '',
       sectionTitle = '',
       currentSectionHtml = '',
       customInstruction = '',
@@ -502,11 +515,23 @@ app.post('/api/perangkat-ajar/regenerate-section', async (req, res) => {
     }
 
     const ai = getGeminiClient();
+    const teacherDisplay = String(teacherName || '').trim()
+      ? String(teacherNip || '').trim() && String(teacherNip).trim() !== '—'
+        ? `${String(teacherName).trim()} (NIP/ID: ${String(teacherNip).trim()})`
+        : String(teacherName).trim()
+      : '';
 
     const systemInstruction = `Anda adalah ahli kurikulum pendidikan kesetaraan PKBM (Kurikulum Merdeka & Pembelajaran Mendalam: Mindful, Meaningful, Joyful, Memahami-Mengaplikasi-Merefleksi, 8 Dimensi Profil Lulusan).
-Tugas Anda: Menyempurnakan dan menulis ulang SATU BAGIAN spesifik dari dokumen perangkat ajar dalam format HTML bersih (<p>, <ul>, <ol>, <table>, <strong>, <h4>) diawali tepat dengan <h3>${sectionTitle}</h3>. Jangan sertakan markdown code fence atau kop surat.`;
+Tugas Anda: Menyempurnakan dan menulis ulang SATU BAGIAN spesifik dari dokumen perangkat ajar dalam format HTML bersih (<p>, <ul>, <ol>, <table>, <strong>, <h4>) diawali tepat dengan <h3>${sectionTitle}</h3>. Jangan sertakan markdown code fence atau kop surat.${
+      teacherDisplay
+        ? ` Jika bagian ini adalah Identitas, WAJIB mencantumkan baris Penyusun / Guru Mata Pelajaran PERSIS "${teacherDisplay}" (dilarang memakai placeholder atau nama guru lain).`
+        : ''
+    }`;
 
-    const prompt = `Tulis ulang dan tingkatkan kualitas bagian berikut untuk perangkat ajar (${docType}) mata pelajaran "${mapel}" (${paket}) materi "${materi}":
+    const prompt = `Tulis ulang dan tingkatkan kualitas bagian berikut untuk perangkat ajar (${docType}) mata pelajaran "${mapel}" (${paket}${fase ? ` / ${fase}` : ''}${kelas ? ` · ${kelas}` : ''}) materi "${materi}":
+${schoolName ? `- Satuan Pendidikan: ${schoolName}` : ''}
+${academicYear || semester ? `- Tahun Ajaran / Semester: ${academicYear} / ${semester}` : ''}
+${teacherDisplay ? `- Penyusun / Guru Mata Pelajaran (WAJIB PERSIS): ${teacherDisplay}` : ''}
 
 Judul Bagian: ${sectionTitle}
 ${customInstruction ? `Arahan Perbaikan Guru: ${customInstruction}` : 'Buat lebih operasional, aplikatif, mendalam (Memahami–Mengaplikasi–Merefleksi), dan kaya contoh konkret untuk warga belajar PKBM.'}
@@ -829,16 +854,24 @@ ATURAN KETAT BENTUK SOAL (isi HANYA field yang relevan untuk tipe soal tersebut)
         batchCount > 1
           ? `\n- Ini adalah Bagian ${batchIndex + 1} dari ${batchCount} naskah ujian yang sama. Buat ${batchSize} butir soal dengan sudut pandang, stimulus, dan kasus unik untuk Bagian ${batchIndex + 1} agar tidak duplikat dengan bagian lain.`
           : '';
+      const examTypeGuidance =
+        examType === 'ASAT'
+          ? '\n- Konteks Khusus ASAT (Asesmen Sumatif Akhir Tahun): susun soal sumatif akhir tahun yang komprehensif untuk mengukur ketercapaian capaian pembelajaran lintas materi sepanjang tahun ajaran, berjenjang dari LOTS hingga HOTS, jelas dibaca di layar ujian online maupun cetak A4, dan memiliki kunci jawaban serta pembahasan yang akurat.'
+          : examType === 'ASTS'
+            ? '\n- Konteks Khusus ASTS (Asesmen Sumatif Tengah Semester): fokus pada penguasaan materi pertengahan semester dengan stimulus kontekstual.'
+            : examType === 'PAS'
+              ? '\n- Konteks Khusus PAS (Penilaian Akhir Semester): ukur penguasaan kompetensi menyeluruh dalam satu semester.'
+              : '\n- Konteks Khusus Ulangan Harian (UH): fokus tajam pada materi pokok bab/modul terpilih.';
 
       const prompt = `Buat tepat ${batchSize} butir soal untuk ujian berikut:
-- Jenis Ujian: ${examType}
+- Jenis Ujian: ${examType}${examType === 'ASAT' ? ' (Asesmen Sumatif Akhir Tahun)' : ''}
 - Program / Kelas: ${paket} / ${kelas}
 - Mata Pelajaran: ${mapel}
 - Materi Pokok: ${materi}
 - Tahun Ajaran / Semester: ${academicYear} / ${semester}
 - Distribusi Tingkat Kesulitan yang Diminta: ${safeLevels.join(', ')} (distribusikan merata)
 - Bentuk Soal yang Diizinkan (gunakan hanya tipe ini dan distribusikan merata): ${safeShapes.join(', ')}
-${extraNotes ? `- Catatan Khusus Guru: ${extraNotes}` : ''}${batchHint}
+${extraNotes ? `- Catatan Khusus Guru: ${extraNotes}` : ''}${examTypeGuidance}${batchHint}
 
 Pastikan setiap butir ringkas, tajam, memiliki kisi-kisi (competency, indicator), level kognitif valid, pedoman penskoran, dan kunci jawaban lengkap.`;
 
@@ -1114,6 +1147,764 @@ ${JSON.stringify(chunk, null, 2)}`;
   }
 });
 
+app.post('/api/ujian/grade-essay', async (req, res) => {
+  try {
+    const {
+      mapel = '',
+      paket = 'Paket C',
+      examTitle = '',
+      studentName = 'Warga Belajar',
+      items = [],
+    } = req.body || {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Minimal satu soal uraian diperlukan untuk dinilai oleh AI.',
+      });
+    }
+
+    const safeItems = items.slice(0, 20).map((it: Record<string, unknown>) => ({
+      questionId: String(it.questionId || ''),
+      prompt: String(it.prompt || '').slice(0, 2000),
+      essayAnswerKey: String(it.essayAnswerKey || '').slice(0, 2000),
+      scoringRubric: String(it.scoringRubric || '').slice(0, 1500),
+      maxScore: Math.max(1, Math.min(100, Number(it.maxScore) || 10)),
+      studentAnswer: String(it.studentAnswer || '').trim().slice(0, 4000),
+    }));
+
+    const ai = getGeminiClient();
+
+    const systemInstruction = `Anda adalah Guru / Tutor penilai ujian objektif dan adil pada PKBM (Program Pendidikan Kesetaraan ${paket}).
+Tugas Anda adalah menilai jawaban Uraian/Esai warga belajar berdasarkan pertanyaan, kunci jawaban, dan rubrik penskoran yang tersedia.
+
+ATURAN PENILAIAN:
+1. Nilai setiap butir soal secara objektif dalam rentang 0 sampai maxScore (boleh menggunakan kelipatan 0.5).
+2. Jika jawaban siswa kosong, hanya strip, atau "(Tidak dijawab)", berikan skor 0 dengan umpan balik singkat yang sopan.
+3. Jika jawaban siswa menggunakan bahasa sendiri tetapi memuat konsep inti yang benar sesuai kunci/rubrik, berikan skor proporsional yang adil (tidak kaku kata-per-kata).
+4. Tulis "feedback" dalam Bahasa Indonesia baku yang singkat (1–2 kalimat), hangat, spesifik menyebutkan bagian yang sudah tepat dan saran perbaikan konkret.`;
+
+    const prompt = `Lakukan penilaian soal Uraian untuk ujian "${examTitle}" (Mapel: ${mapel || 'Umum'}, Program: ${paket}, Peserta: ${studentName}).
+Daftar soal & jawaban warga belajar:
+${JSON.stringify(safeItems, null, 2)}
+
+Kembalikan hasil penilaian dalam JSON sesuai skema untuk setiap questionId.`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 14_000,
+      fallbackTimeoutMs: 45_000,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            grades: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  questionId: { type: Type.STRING },
+                  score: { type: Type.NUMBER },
+                  feedback: { type: Type.STRING },
+                },
+                required: ['questionId', 'score', 'feedback'],
+              },
+            },
+          },
+          required: ['grades'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      grades?: Array<{ questionId: string; score: number; feedback: string }>;
+    }>(response.text || '{}', { grades: [] });
+
+    const byId = new Map(
+      (Array.isArray(parsed.grades) ? parsed.grades : []).map((g) => [String(g.questionId), g])
+    );
+
+    const grades = safeItems.map((it) => {
+      const isBlank =
+        !it.studentAnswer ||
+        it.studentAnswer === '(Tidak dijawab)' ||
+        it.studentAnswer === '-';
+      const aiItem = byId.get(it.questionId);
+      if (isBlank) {
+        return {
+          questionId: it.questionId,
+          score: 0,
+          feedback: 'Jawaban belum diisi. Pelajari kembali materi dan lengkapi uraian pada kesempatan berikutnya.',
+        };
+      }
+      const rawScore = Number(aiItem?.score ?? 0);
+      const clamped = Math.min(it.maxScore, Math.max(0, Number.isFinite(rawScore) ? rawScore : 0));
+      const roundedHalf = Math.round(clamped * 2) / 2;
+      return {
+        questionId: it.questionId,
+        score: roundedHalf,
+        feedback:
+          String(aiItem?.feedback || '').trim() ||
+          'Jawaban telah dievaluasi sesuai rubrik penilaian.',
+      };
+    });
+
+    return res.json({ grades, modelUsed });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'penilaian jawaban uraian dengan AI');
+    console.error('Error /api/ujian/grade-essay:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.detail ? { detail: mapped.detail } : {}),
+    });
+  }
+});
+
+app.post('/api/tugas/generate-soal', async (req, res) => {
+  try {
+    const {
+      paket = 'Paket C',
+      className = '',
+      subjectName = '',
+      topic = '',
+      taskFormat = 'Uraian Analitis',
+      questionCount = 5,
+      difficulty = 'Sedang',
+      maxScore = 100,
+      extraNotes = '',
+    } = req.body || {};
+
+    const safeSubject = String(subjectName || '').trim().slice(0, 120);
+    const safeTopic = String(topic || '').trim().slice(0, 200);
+
+    if (!safeSubject || !safeTopic) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Mata pelajaran dan topik/materi tugas wajib diisi sebelum membuat soal dengan AI.',
+      });
+    }
+
+    const safePaket = String(paket || 'Paket C').trim().slice(0, 40);
+    const safeClass = String(className || '').trim().slice(0, 80);
+    const safeFormat = String(taskFormat || 'Uraian Analitis').trim().slice(0, 80);
+    const safeDifficulty = String(difficulty || 'Sedang').trim().slice(0, 40);
+    const safeCount = Math.max(2, Math.min(12, Number(questionCount) || 5));
+    const safeMaxScore = Math.max(10, Math.min(1000, Number(maxScore) || 100));
+    const safeNotes = String(extraNotes || '').trim().slice(0, 400);
+
+    const ai = getGeminiClient();
+
+    const systemInstruction = `Anda adalah pendidik profesional dan perancang tugas Kurikulum Merdeka untuk PKBM (Pendidikan Kesetaraan Paket A, Paket B, dan Paket C) di Indonesia.
+Tugas Anda menyusun lembar soal tugas yang jelas, kontekstual dengan kehidupan sehari-hari warga belajar, bebas bias, dan siap langsung dikerjakan murid maupun dinilai guru.
+
+ATURAN PENYUSUNAN TUGAS:
+1. "title": Judul tugas yang ringkas, spesifik, dan menarik (maksimal 110 karakter, Bahasa Indonesia baku).
+2. "instructions": Petunjuk pengerjaan tugas yang jelas untuk warga belajar (2-4 kalimat singkat: cara menjawab, format pengumpulan, dan hal yang perlu diperhatikan).
+3. "questions": Tepat ${safeCount} butir soal bernomor 1..${safeCount} yang sesuai dengan bentuk "${safeFormat}" dan tingkat kesulitan "${safeDifficulty}".
+   - Jika bentuk tugas adalah "Pilihan Ganda + Uraian", buat proporsi seimbang antara soal pilihan ganda (sertakan opsi A, B, C, D langsung di dalam teks "prompt") dan soal uraian terstruktur.
+   - Jika bentuk tugas adalah "Studi Kasus / Proyek", awali dengan skenario/kasus nyata yang relevan lalu pecah menjadi ${safeCount} tahapan atau pertanyaan analisis.
+   - Total "points" dari seluruh butir soal HARUS berjumlah tepat ${safeMaxScore}.
+   - Setiap butir memiliki "answerGuide" singkat berisi kunci jawaban atau poin kunci penilaian untuk guru.
+4. "gradingCriteria": Ringkasan kriteria penilaian (2-3 poin singkat) agar warga belajar memahami aspek yang dinilai.
+5. "estimatedMinutes": Estimasi waktu pengerjaan dalam menit (bilangan bulat antara 15 sampai 180).`;
+
+    const prompt = `Susun paket soal tugas siswa dengan spesifikasi berikut:
+- Program / Kelas: ${safePaket}${safeClass ? ` / ${safeClass}` : ''}
+- Mata Pelajaran: ${safeSubject}
+- Topik / Materi Pokok: ${safeTopic}
+- Bentuk Tugas: ${safeFormat}
+- Jumlah Butir Soal: ${safeCount}
+- Tingkat Kesulitan: ${safeDifficulty}
+- Skor Maksimal Total: ${safeMaxScore}
+${safeNotes ? `- Arahan Tambahan Guru: ${safeNotes}` : ''}
+
+Pastikan seluruh soal relevan dengan mata pelajaran "${safeSubject}" dan topik "${safeTopic}", tidak menggunakan contoh dari mata pelajaran lain.`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 16_000,
+      fallbackTimeoutMs: 48_000,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            instructions: { type: Type.STRING },
+            estimatedMinutes: { type: Type.INTEGER },
+            gradingCriteria: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  number: { type: Type.INTEGER },
+                  prompt: { type: Type.STRING },
+                  points: { type: Type.INTEGER },
+                  answerGuide: { type: Type.STRING },
+                },
+                required: ['number', 'prompt', 'points', 'answerGuide'],
+              },
+            },
+          },
+          required: ['title', 'instructions', 'estimatedMinutes', 'gradingCriteria', 'questions'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      title?: string;
+      instructions?: string;
+      estimatedMinutes?: number;
+      gradingCriteria?: string;
+      questions?: Array<{
+        number?: number;
+        prompt?: string;
+        points?: number;
+        answerGuide?: string;
+      }>;
+    }>(response.text || '{}', {});
+
+    const rawQuestions = Array.isArray(parsed.questions)
+      ? parsed.questions.filter((q) => String(q?.prompt || '').trim().length > 0)
+      : [];
+
+    if (rawQuestions.length === 0) {
+      return res.status(502).json({
+        code: 'EMPTY_RESPONSE',
+        message: 'AI tidak menghasilkan daftar soal tugas. Silakan coba generate ulang.',
+      });
+    }
+
+    const basePoint = Math.floor(safeMaxScore / rawQuestions.length);
+    const remainder = safeMaxScore - basePoint * rawQuestions.length;
+    const normalizedQuestions = rawQuestions.map((q, idx) => {
+      const rawPts = Number(q.points);
+      const fallbackPts = basePoint + (idx < remainder ? 1 : 0);
+      return {
+        number: idx + 1,
+        prompt: String(q.prompt || '').trim(),
+        points: Number.isFinite(rawPts) && rawPts > 0 ? Math.round(rawPts) : fallbackPts,
+        answerGuide: String(q.answerGuide || '').trim() || 'Sesuai ketepatan konsep dan kelengkapan jawaban.',
+      };
+    });
+
+    // Normalisasi total skor agar konsisten dengan maxScore
+    const sumPts = normalizedQuestions.reduce((acc, q) => acc + q.points, 0);
+    if (sumPts !== safeMaxScore && normalizedQuestions.length > 0) {
+      normalizedQuestions.forEach((q, idx) => {
+        q.points = basePoint + (idx < remainder ? 1 : 0);
+      });
+    }
+
+    const title = (
+      String(parsed.title || '').trim() || `Tugas ${safeSubject}: ${safeTopic}`
+    ).slice(0, 150);
+
+    const instructions =
+      String(parsed.instructions || '').trim() ||
+      `Kerjakan seluruh soal ${safeSubject} mengenai ${safeTopic} di bawah ini secara mandiri, runtut, dan jelas. Kumpulkan jawaban pada kolom teks jawaban atau lampirkan berkas hasil pekerjaan Anda sebelum tenggat waktu.`;
+
+    const gradingCriteria =
+      String(parsed.gradingCriteria || '').trim() ||
+      'Penilaian mempertimbangkan ketepatan konsep, kelengkapan langkah/alasan, dan kerapian penyajian jawaban.';
+
+    const estimatedMinutes = Math.max(
+      15,
+      Math.min(180, Math.round(Number(parsed.estimatedMinutes) || safeCount * 10))
+    );
+
+    const questionBlock = normalizedQuestions
+      .map((q) => `${q.number}. ${q.prompt} (Bobot: ${q.points} poin)`)
+      .join('\n\n');
+
+    const fullDescription = [
+      `PETUNJUK PENGERJAAN (Estimasi ±${estimatedMinutes} menit):`,
+      instructions,
+      '',
+      `SOAL TUGAS (${safeFormat} · Tingkat ${safeDifficulty}):`,
+      questionBlock,
+      '',
+      'KRITERIA PENILAIAN:',
+      gradingCriteria,
+    ]
+      .join('\n')
+      .slice(0, 7600);
+
+    const gradingRubric = [
+      `KUNCI JAWABAN & RUBRIK PENILAIAN GURU — ${title}`,
+      `Mapel: ${safeSubject} · ${safePaket}${safeClass ? ` (${safeClass})` : ''} · Total Skor: ${safeMaxScore}`,
+      '',
+      ...normalizedQuestions.map(
+        (q) => `${q.number}. [Maks ${q.points} poin] ${q.answerGuide}`
+      ),
+      '',
+      `Kriteria Umum: ${gradingCriteria}`,
+    ].join('\n');
+
+    return res.json({
+      title,
+      description: fullDescription,
+      gradingRubric,
+      estimatedMinutes,
+      questions: normalizedQuestions,
+      modelUsed,
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'soal tugas dengan AI');
+    console.error('Error /api/tugas/generate-soal:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.detail ? { detail: mapped.detail } : {}),
+    });
+  }
+});
+
+app.post('/api/tugas/grade-ai', async (req, res) => {
+  try {
+    const {
+      taskTitle = '',
+      taskDescription = '',
+      subjectName = '',
+      paket = 'Paket C',
+      className = '',
+      maxScore = 100,
+      studentName = 'Warga Belajar',
+      answerText = '',
+      attachmentNames = [],
+    } = req.body || {};
+
+    const safeMax = Math.max(10, Math.min(100, Number(maxScore) || 100));
+    const safeAnswer = String(answerText || '').trim().slice(0, 6000);
+    const safeAttachments = Array.isArray(attachmentNames)
+      ? attachmentNames.slice(0, 10).map((n) => String(n))
+      : [];
+
+    if (!safeAnswer && safeAttachments.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Murid belum mengirim teks jawaban maupun lampiran untuk dinilai AI.',
+      });
+    }
+
+    const ai = getGeminiClient();
+
+    const systemInstruction = `Anda adalah Guru / Tutor pembimbing pada PKBM (${paket}) yang menilai tugas warga belajar secara objektif, konstruktif, dan memotivasi.
+
+ATURAN PENILAIAN TUGAS:
+1. Bandingkan jawaban murid terhadap judul tugas dan instruksi/deskripsi tugas yang diberikan.
+2. Berikan "score" bilangan bulat dari 0 sampai ${safeMax}.
+   - Jika jawaban lengkap, relevan, terstruktur, dan menjawab seluruh instruksi: 85%–100% dari skor maksimal.
+   - Jika jawaban cukup baik namun masih ada poin kurang lengkap: 70%–84% dari skor maksimal.
+   - Jika jawaban terlalu singkat, kurang sesuai instruksi, atau belum selesai: di bawah 70% dan set "recommendedStatus" = "Revisi".
+   - Jika murid hanya melampirkan berkas tanpa teks panjang, beri catatan agar guru memeriksa isi berkas terlebih dahulu dan beri skor estimasi sementara.
+3. Tulis "feedback" dalam Bahasa Indonesia baku (2–3 kalimat) yang siap dikirim ke murid (hangat, spesifik, membangun).
+4. Tulis "reasoning" singkat (1–2 kalimat) khusus untuk guru menjelaskan dasar pemberian skor.`;
+
+    const prompt = `Nilai pengumpulan tugas berikut:
+- Mata Pelajaran: ${subjectName} (${paket}${className ? ` · ${className}` : ''})
+- Judul Tugas: ${taskTitle}
+- Instruksi / Deskripsi Tugas: ${taskDescription || '(Tidak ada deskripsi tambahan)'}
+- Skor Maksimal: ${safeMax}
+- Nama Murid: ${studentName}
+- Teks Jawaban Murid:
+${safeAnswer || '(Tidak menuliskan teks jawaban)'}
+- Daftar Lampiran Berkas: ${safeAttachments.length > 0 ? safeAttachments.join(', ') : '(Tidak ada lampiran)'}`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 14_000,
+      fallbackTimeoutMs: 45_000,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            score: { type: Type.INTEGER },
+            recommendedStatus: { type: Type.STRING, enum: ['Sudah Dinilai', 'Revisi'] },
+            feedback: { type: Type.STRING },
+            reasoning: { type: Type.STRING },
+          },
+          required: ['score', 'recommendedStatus', 'feedback', 'reasoning'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      score?: number;
+      recommendedStatus?: 'Sudah Dinilai' | 'Revisi';
+      feedback?: string;
+      reasoning?: string;
+    }>(response.text || '{}', {});
+
+    const rawScore = Number(parsed.score ?? Math.round(safeMax * 0.8));
+    const score = Math.round(Math.min(safeMax, Math.max(0, Number.isFinite(rawScore) ? rawScore : 0)));
+    const recommendedStatus: 'Sudah Dinilai' | 'Revisi' =
+      parsed.recommendedStatus === 'Revisi' ? 'Revisi' : 'Sudah Dinilai';
+
+    return res.json({
+      score,
+      recommendedStatus,
+      feedback:
+        String(parsed.feedback || '').trim() ||
+        'Terima kasih telah mengumpulkan tugas. Jawaban Anda telah diperiksa sesuai instruksi.',
+      reasoning:
+        String(parsed.reasoning || '').trim() ||
+        'Skor disesuaikan dengan kelengkapan dan relevansi jawaban terhadap instruksi tugas.',
+      modelUsed,
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'penilaian tugas dengan AI');
+    console.error('Error /api/tugas/grade-ai:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.detail ? { detail: mapped.detail } : {}),
+    });
+  }
+});
+
+app.post('/api/tugas/bulk-grade-assistant', async (req, res) => {
+  try {
+    const {
+      mode = 'both',
+      tone = 'konstruktif',
+      customRubric = '',
+      items = [],
+    } = req.body || {};
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Pilih minimal satu kiriman tugas untuk diproses oleh asisten penilaian AI.',
+      });
+    }
+
+    const safeMode: 'both' | 'comments' | 'grades' =
+      mode === 'comments' || mode === 'grades' ? mode : 'both';
+    const safeTone: 'konstruktif' | 'ringkas' | 'akademis' =
+      tone === 'ringkas' || tone === 'akademis' ? tone : 'konstruktif';
+    const safeRubric = String(customRubric || '').trim().slice(0, 600);
+
+    const safeItems = items.slice(0, 15).map((raw: Record<string, unknown>) => {
+      const maxScore = Math.max(10, Math.min(100, Number(raw.maxScore) || 100));
+      const attachmentNames = Array.isArray(raw.attachmentNames)
+        ? raw.attachmentNames.slice(0, 8).map((n) => String(n).slice(0, 120))
+        : [];
+      return {
+        submissionId: String(raw.submissionId || '').slice(0, 120),
+        taskId: String(raw.taskId || '').slice(0, 120),
+        taskTitle: String(raw.taskTitle || 'Tugas').slice(0, 200),
+        taskDescription: String(raw.taskDescription || '').trim().slice(0, 1000),
+        subjectName: String(raw.subjectName || 'Mata Pelajaran').slice(0, 120),
+        paket: String(raw.paket || 'Paket C').slice(0, 40),
+        className: String(raw.className || '').slice(0, 120),
+        maxScore,
+        studentName: String(raw.studentName || 'Warga Belajar').slice(0, 120),
+        currentStatus: String(raw.currentStatus || 'Terkumpul').slice(0, 40),
+        currentScore: Math.max(0, Math.min(maxScore, Number(raw.currentScore) || 0)),
+        answerText: String(raw.answerText || '').trim().slice(0, 3000),
+        attachmentNames,
+      };
+    }).filter((it) => Boolean(it.submissionId));
+
+    if (safeItems.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Daftar kiriman tugas tidak valid.',
+      });
+    }
+
+    const itemsWithContent = safeItems.filter(
+      (it) => it.answerText.length > 0 || it.attachmentNames.length > 0
+    );
+
+    const toneGuide: Record<'konstruktif' | 'ringkas' | 'akademis', string> = {
+      konstruktif:
+        'Gunakan bahasa Indonesia baku yang hangat, apresiatif, spesifik menyebutkan kelebihan jawaban, dan memberi saran perbaikan konkret (2–3 kalimat).',
+      ringkas:
+        'Gunakan bahasa Indonesia baku yang singkat, padat, langsung pada poin evaluasi utama (1–2 kalimat).',
+      akademis:
+        'Gunakan bahasa Indonesia akademis yang terstruktur, menyoroti ketepatan konsep, kelengkapan bukti/langkah, serta saran pendalaman materi (2–3 kalimat).',
+    };
+
+    const modeGuide: Record<'both' | 'comments' | 'grades', string> = {
+      both: 'Hasilkan saran skor numerik ("suggestedScore"), rekomendasi status ("recommendedStatus"), draf komentar ("draftComment"), dan alasan penilaian singkat ("reasoning").',
+      comments:
+        'Fokus utama menyusun draf komentar ("draftComment") yang selaras dengan kualitas jawaban serta nilai saat ini (jika sudah dinilai). Tetap isi "suggestedScore" sebagai referensi yang proporsional.',
+      grades:
+        'Fokus utama menghasilkan saran skor numerik ("suggestedScore") dan status ("recommendedStatus") yang adil dan presisi terhadap instruksi tugas, serta alasan singkat ("reasoning") dan komentar ringkas ("draftComment").',
+    };
+
+    let modelUsed = PRIMARY_TEXT_MODEL;
+    const aiById = new Map<
+      string,
+      {
+        suggestedScore?: number;
+        recommendedStatus?: 'Sudah Dinilai' | 'Revisi';
+        draftComment?: string;
+        reasoning?: string;
+      }
+    >();
+
+    if (itemsWithContent.length > 0) {
+      const ai = getGeminiClient();
+
+      const systemInstruction = `Anda adalah Asisten Penilaian Massal bagi Guru / Tutor PKBM (Pendidikan Kesetaraan Paket A, B, dan C).
+Anda menerima beberapa kiriman tugas dari satu atau beberapa tugas berbeda dan menyusun draf penilaian untuk ditinjau guru sebelum disimpan.
+
+MODE PENILAIAN:
+${modeGuide[safeMode]}
+
+GAYA KOMENTAR:
+${toneGuide[safeTone]}
+${safeRubric ? `\nFOKUS / RUBRIK TAMBAHAN DARI GURU:\n${safeRubric}\n` : ''}
+ATURAN KETAT:
+1. Nilai SETIAP "submissionId" secara independen berdasarkan "taskTitle", "taskDescription", "subjectName", "paket", "answerText", dan "attachmentNames" milik kiriman tersebut.
+2. "suggestedScore" wajib bilangan bulat dari 0 sampai "maxScore" masing-masing tugas.
+   - Jawaban lengkap, akurat, dan memenuhi seluruh instruksi: 85%–100% dari maxScore, status "Sudah Dinilai".
+   - Jawaban cukup baik namun kurang beberapa detail: 70%–84% dari maxScore, status "Sudah Dinilai".
+   - Jawaban sangat singkat, tidak sesuai instruksi, atau belum tuntas: di bawah 70% dari maxScore, status "Revisi".
+   - Jika murid hanya melampirkan berkas tanpa teks lengkap, sebutkan bahwa guru perlu memeriksa isi berkas lampiran dan beri skor estimasi sementara.
+3. Jangan mencampuradukkan konteks tugas satu dengan tugas lainnya.
+4. Kembalikan tepat satu entri dalam array "drafts" untuk setiap "submissionId" yang diberikan.`;
+
+      const prompt = `Susun draf penilaian untuk ${itemsWithContent.length} kiriman tugas berikut:\n${JSON.stringify(
+        itemsWithContent,
+        null,
+        2
+      )}`;
+
+      const result = await generateContentWithResilience(ai, {
+        contents: prompt,
+        primaryTimeoutMs: 18_000,
+        fallbackTimeoutMs: 52_000,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              drafts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    submissionId: { type: Type.STRING },
+                    suggestedScore: { type: Type.INTEGER },
+                    recommendedStatus: {
+                      type: Type.STRING,
+                      enum: ['Sudah Dinilai', 'Revisi'],
+                    },
+                    draftComment: { type: Type.STRING },
+                    reasoning: { type: Type.STRING },
+                  },
+                  required: [
+                    'submissionId',
+                    'suggestedScore',
+                    'recommendedStatus',
+                    'draftComment',
+                    'reasoning',
+                  ],
+                },
+              },
+            },
+            required: ['drafts'],
+          },
+        },
+      });
+
+      modelUsed = result.modelUsed;
+      const parsed = safeParseJsonResponse<{
+        drafts?: Array<{
+          submissionId: string;
+          suggestedScore: number;
+          recommendedStatus: 'Sudah Dinilai' | 'Revisi';
+          draftComment: string;
+          reasoning: string;
+        }>;
+      }>(result.response.text || '{}', { drafts: [] });
+
+      (Array.isArray(parsed.drafts) ? parsed.drafts : []).forEach((d) => {
+        if (d?.submissionId) {
+          aiById.set(String(d.submissionId), d);
+        }
+      });
+    }
+
+    const drafts = safeItems.map((it) => {
+      if (!it.answerText && it.attachmentNames.length === 0) {
+        return {
+          submissionId: it.submissionId,
+          suggestedScore: 0,
+          recommendedStatus: 'Revisi' as const,
+          draftComment:
+            'Jawaban atau lampiran tugas belum terisi lengkap. Mohon lengkapi jawaban sesuai instruksi lalu kirim ulang.',
+          reasoning: 'Tidak ditemukan teks jawaban maupun berkas lampiran pada kiriman ini.',
+        };
+      }
+      const aiDraft = aiById.get(it.submissionId);
+      const rawScore = Number(
+        aiDraft?.suggestedScore ?? (it.currentScore > 0 ? it.currentScore : Math.round(it.maxScore * 0.8))
+      );
+      const suggestedScore = Math.round(
+        Math.min(it.maxScore, Math.max(0, Number.isFinite(rawScore) ? rawScore : 0))
+      );
+      const recommendedStatus: 'Sudah Dinilai' | 'Revisi' =
+        aiDraft?.recommendedStatus === 'Revisi' ? 'Revisi' : 'Sudah Dinilai';
+
+      return {
+        submissionId: it.submissionId,
+        suggestedScore,
+        recommendedStatus,
+        draftComment:
+          String(aiDraft?.draftComment || '').trim() ||
+          'Terima kasih telah mengumpulkan tugas. Jawaban Anda telah diperiksa sesuai ketentuan tugas.',
+        reasoning:
+          String(aiDraft?.reasoning || '').trim() ||
+          'Draf nilai dan komentar disusun berdasarkan kesesuaian jawaban terhadap instruksi tugas.',
+      };
+    });
+
+    return res.json({ drafts, modelUsed });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'asisten penilaian tugas massal dengan AI');
+    console.error('Error /api/tugas/bulk-grade-assistant:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.detail ? { detail: mapped.detail } : {}),
+    });
+  }
+});
+
+app.post('/api/penilaian/analisis-ai', async (req, res) => {
+  try {
+    const {
+      schoolName = 'PKBM ANNUR KARISMA',
+      paket = 'Paket C',
+      kelas = '',
+      mapel = '',
+      kkm = 75,
+      semester = 'Ganjil',
+      academicYear = '2026/2027',
+      students = [],
+    } = req.body || {};
+
+    if (!mapel || !Array.isArray(students) || students.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Data mata pelajaran dan nilai murid wajib dikirim untuk analisis AI.',
+      });
+    }
+
+    const safeStudents = students.slice(0, 40).map((s: Record<string, unknown>) => ({
+      studentId: String(s.studentId || ''),
+      studentName: String(s.studentName || 'Warga Belajar'),
+      tugas: Number(s.tugas || 0),
+      uh: Number(s.uh || 0),
+      asts: Number(s.asts || 0),
+      asat: Number(s.asat || 0),
+      praktik: Number(s.praktik || 0),
+      sikap: Number(s.sikap || 0),
+      finalScore: Number(s.finalScore || 0),
+      isPassed: Boolean(s.isPassed),
+    }));
+
+    const ai = getGeminiClient();
+
+    const systemInstruction = `Anda adalah konsultan evaluasi pembelajaran & wali kelas senior pada ${schoolName} (${paket}).
+Tugas Anda:
+1. Menyusun "classSummary" (2–3 kalimat) tentang profil capaian kelas berdasarkan komponen nilai (Tugas, UH, ASTS, ASAT, Praktik, Sikap) terhadap KKTP (${kkm}).
+2. Menyusun tepat 3 "teachingRecommendations" singkat dan aplikatif bagi guru untuk meningkatkan hasil belajar kelas.
+3. Menyusun "studentNotes" untuk SETIAP studentId:
+   - "homeroomNote": Catatan Wali Kelas siap cetak di Rapor (1–2 kalimat hangat, spesifik, memotivasi, Bahasa Indonesia baku).
+   - "remedialSuggestion": Saran tindak lanjut spesifik (misal: "Pengayaan proyek mandiri" jika tuntas, atau "Remedial UH & bimbingan latihan soal PG" jika di bawah KKTP).
+   - "category": salah satu dari "Pengayaan" (nilai >= 88), "Tuntas" (nilai >= KKTP), atau "Perlu Remedial" (nilai < KKTP).`;
+
+    const prompt = `Analisis hasil penilaian kelas berikut untuk mata pelajaran "${mapel}" (${paket}${kelas ? ` · ${kelas}` : ''}, Semester ${semester} TA ${academicYear}, KKTP = ${kkm}):
+${JSON.stringify(safeStudents, null, 2)}`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 16_000,
+      fallbackTimeoutMs: 48_000,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            classSummary: { type: Type.STRING },
+            teachingRecommendations: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            studentNotes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  studentId: { type: Type.STRING },
+                  homeroomNote: { type: Type.STRING },
+                  remedialSuggestion: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: ['Pengayaan', 'Tuntas', 'Perlu Remedial'],
+                  },
+                },
+                required: ['studentId', 'homeroomNote', 'remedialSuggestion', 'category'],
+              },
+            },
+          },
+          required: ['classSummary', 'teachingRecommendations', 'studentNotes'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      classSummary?: string;
+      teachingRecommendations?: string[];
+      studentNotes?: Array<{
+        studentId: string;
+        homeroomNote: string;
+        remedialSuggestion: string;
+        category: 'Pengayaan' | 'Tuntas' | 'Perlu Remedial';
+      }>;
+    }>(response.text || '{}', {});
+
+    return res.json({
+      classSummary:
+        String(parsed.classSummary || '').trim() ||
+        'Analisis capaian kelas berhasil disusun berdasarkan komponen nilai semester aktif.',
+      teachingRecommendations: Array.isArray(parsed.teachingRecommendations)
+        ? parsed.teachingRecommendations.slice(0, 5).map((r) => String(r))
+        : [],
+      studentNotes: Array.isArray(parsed.studentNotes) ? parsed.studentNotes : [],
+      modelUsed,
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'analisis penilaian kelas dengan AI');
+    console.error('Error /api/penilaian/analisis-ai:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+      ...(mapped.detail ? { detail: mapped.detail } : {}),
+    });
+  }
+});
+
 app.post('/api/assistant/chat', async (req, res) => {
   try {
     const { messages = [], context = {}, stream: useStream = true } = req.body || {};
@@ -1372,6 +2163,289 @@ ATURAN JAWABAN:
   }
 });
 
+app.post('/api/system/auto-diagnose', async (req, res) => {
+  try {
+    const {
+      errorMessage = '',
+      stackTrace = '',
+      currentPath = '/',
+      userAgent = '',
+    } = req.body || {};
+
+    const cleanMsg = String(errorMessage || '').slice(0, 800);
+    const cleanStack = String(stackTrace || '').slice(0, 1200);
+
+    if (!cleanMsg) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Pesan error diperlukan untuk diagnosa otomatis.',
+      });
+    }
+
+    const ai = getGeminiClient();
+    const prompt = `Analisis error aplikasi web SIAKAD PKBM berikut secara ringkas dalam Bahasa Indonesia untuk membantu pengguna dan admin memperbaiki kendala:
+- Halaman: ${String(currentPath).slice(0, 120)}
+- Pesan Error: ${cleanMsg}
+- Stack Ringkas: ${cleanStack || '(tidak tersedia)'}
+- Perangkat: ${String(userAgent).slice(0, 160)}
+
+Berikan jawaban JSON dengan field:
+- "rootCause": 1 kalimat singkat penyebab paling mungkin
+- "autoFixAction": salah satu dari "clear_cache", "reload", "relogin", atau "contact_support"
+- "steps": array maksimal 3 langkah praktis singkat untuk pengguna.`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 10_000,
+      fallbackTimeoutMs: 25_000,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            rootCause: { type: Type.STRING },
+            autoFixAction: { type: Type.STRING },
+            steps: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: ['rootCause', 'autoFixAction', 'steps'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      rootCause?: string;
+      autoFixAction?: string;
+      steps?: string[];
+    }>(response.text || '{}', {});
+
+    return res.json({
+      modelUsed,
+      rootCause:
+        parsed.rootCause ||
+        'Terjadi ketidaksesuaian state lokal atau gangguan jaringan sementara.',
+      autoFixAction: parsed.autoFixAction || 'clear_cache',
+      steps: Array.isArray(parsed.steps) && parsed.steps.length > 0
+        ? parsed.steps.slice(0, 3)
+        : [
+            'Jalankan Pemulihan Otomatis untuk menyegarkan cache lokal.',
+            'Pastikan koneksi internet stabil lalu muat ulang halaman.',
+            'Jika masih berlanjut, laporkan langsung via WhatsApp Support.',
+          ],
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'diagnosa gangguan otomatis');
+    console.error('Error /api/system/auto-diagnose:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+    });
+  }
+});
+
+app.post('/api/student/module-recommendations', async (req, res) => {
+  try {
+    const {
+      studentName = 'Warga Belajar',
+      paket = 'Paket C',
+      className = '',
+      mode = 'remedial',
+      weakTopics = [],
+      availableModules = [],
+    } = req.body || {};
+
+    const cleanTopics = Array.isArray(weakTopics)
+      ? weakTopics.slice(0, 6).map((item: Record<string, unknown>) => ({
+          subjectName: String(item?.subjectName || 'Umum').slice(0, 100),
+          topicTitle: String(item?.topicTitle || 'Materi Tugas').slice(0, 160),
+          studentScore: Number(item?.studentScore) || 0,
+          classAverage: Number(item?.classAverage) || 0,
+          gap: Number(item?.gap) || 0,
+          teacherFeedback: String(item?.teacherFeedback || '').slice(0, 240),
+        }))
+      : [];
+
+    if (cleanTopics.length === 0) {
+      return res.status(400).json({
+        code: 'VALIDATION_ERROR',
+        message: 'Minimal satu topik tugas diperlukan untuk menyusun rekomendasi modul AI.',
+      });
+    }
+
+    const cleanAvailable = Array.isArray(availableModules)
+      ? availableModules.slice(0, 12).map((m: Record<string, unknown>) => ({
+          title: String(m?.title || '').slice(0, 140),
+          subjectName: String(m?.subjectName || '').slice(0, 80),
+          source: String(m?.source || 'Kelas Online').slice(0, 40),
+        }))
+      : [];
+
+    const ai = getGeminiClient();
+
+    const topicLines = cleanTopics
+      .map(
+        (t, idx) =>
+          `${idx + 1}. Mapel: ${t.subjectName} | Topik Tugas: "${t.topicTitle}" | Nilai Murid: ${t.studentScore} | Rata-rata Kelas: ${t.classAverage} (Selisih: ${t.gap > 0 ? `-${t.gap}` : `+${Math.abs(t.gap)}`} poin)${t.teacherFeedback ? ` | Catatan Guru: ${t.teacherFeedback}` : ''}`
+      )
+      .join('\n');
+
+    const availableLines =
+      cleanAvailable.length > 0
+        ? cleanAvailable
+            .map((m, idx) => `${idx + 1}. [${m.source}] ${m.subjectName} - ${m.title}`)
+            .join('\n')
+        : '(Belum ada modul daring sekolah yang terhubung langsung)';
+
+    const isEnrichment = mode === 'enrichment';
+
+    const prompt = `Anda adalah tutor pendamping akademik Kurikulum Merdeka di PKBM (Pendidikan Kesetaraan ${String(paket).slice(0, 20)}).
+Susun rekomendasi modul belajar tambahan yang personal, ramah, konkret, dan langsung dapat dipraktikkan untuk warga belajar berikut:
+- Nama Murid: ${String(studentName).slice(0, 80)}
+- Program & Kelas: ${String(paket).slice(0, 20)} ${String(className).slice(0, 60)}
+- Mode Rekomendasi: ${isEnrichment ? 'Pengayaan (nilai sudah mencapai/melampaui rata-rata kelas, tingkatkan penguasaan)' : 'Penguatan & Remedial (nilai tugas di bawah rata-rata kelas)'}
+
+Daftar Topik Tugas yang Dianalisis:
+${topicLines}
+
+Daftar Modul/Kelas Daring PKBM yang Tersedia (boleh direferensikan jika relevan):
+${availableLines}
+
+Instruksi Wajib:
+1. Hasilkan 1 rekomendasi modul terstruktur untuk setiap topik (maksimal 4 rekomendasi paling prioritas).
+2. Gunakan Bahasa Indonesia yang jelas, memotivasi, dan sesuai jenjang ${String(paket).slice(0, 20)}.
+3. Setiap rekomendasi WAJIB menyertakan:
+   - "subjectName": nama mata pelajaran
+   - "topicTitle": topik tugas acuan
+   - "moduleTitle": judul modul belajar tambahan yang menarik dan spesifik
+   - "priority": "Tinggi" (jika selisih >= 10 poin), "Sedang" (selisih < 10 poin), atau "Pengayaan" (jika mode pengayaan)
+   - "estimatedMinutes": estimasi durasi belajar mandiri (angka 15, 20, 25, atau 30)
+   - "whyRecommended": 1 kalimat singkat menjelaskan alasan modul ini disarankan berdasarkan perbandingan nilai murid vs rata-rata kelas
+   - "keyConcepts": tepat 3 poin konsep inti yang wajib dikuasai
+   - "studySteps": tepat 3 langkah belajar mandiri praktis yang berurutan
+   - "miniPracticeQuestion": 1 soal latihan cepat singkat yang relevan dengan topik
+   - "miniPracticeHint": petunjuk atau kunci jawaban singkat untuk latihan cepat tersebut
+   - "matchedSchoolModuleTitle": judul modul PKBM dari daftar tersedia jika ada yang cocok (atau string kosong "" jika tidak ada)
+4. Sertakan "summaryInsight": 1-2 kalimat ringkasan hangat dan suportif mengenai fokus belajar utama murid.`;
+
+    const { response, modelUsed } = await generateContentWithResilience(ai, {
+      contents: prompt,
+      primaryTimeoutMs: 18_000,
+      fallbackTimeoutMs: 28_000,
+      config: {
+        systemInstruction:
+          'Anda adalah konsultan pembelajaran PKBM profesional. Berikan rekomendasi modul belajar tambahan yang terstruktur, akurat secara pedagogis, ringkas, dan menggunakan Bahasa Indonesia baku yang suportif.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            summaryInsight: { type: Type.STRING },
+            recommendations: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  subjectName: { type: Type.STRING },
+                  topicTitle: { type: Type.STRING },
+                  moduleTitle: { type: Type.STRING },
+                  priority: { type: Type.STRING },
+                  estimatedMinutes: { type: Type.INTEGER },
+                  whyRecommended: { type: Type.STRING },
+                  keyConcepts: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  studySteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  miniPracticeQuestion: { type: Type.STRING },
+                  miniPracticeHint: { type: Type.STRING },
+                  matchedSchoolModuleTitle: { type: Type.STRING },
+                },
+                required: [
+                  'subjectName',
+                  'topicTitle',
+                  'moduleTitle',
+                  'priority',
+                  'estimatedMinutes',
+                  'whyRecommended',
+                  'keyConcepts',
+                  'studySteps',
+                  'miniPracticeQuestion',
+                  'miniPracticeHint',
+                ],
+              },
+            },
+          },
+          required: ['summaryInsight', 'recommendations'],
+        },
+      },
+    });
+
+    const parsed = safeParseJsonResponse<{
+      summaryInsight?: string;
+      recommendations?: Array<{
+        subjectName?: string;
+        topicTitle?: string;
+        moduleTitle?: string;
+        priority?: string;
+        estimatedMinutes?: number;
+        whyRecommended?: string;
+        keyConcepts?: string[];
+        studySteps?: string[];
+        miniPracticeQuestion?: string;
+        miniPracticeHint?: string;
+        matchedSchoolModuleTitle?: string;
+      }>;
+    }>(response.text || '{}', {});
+
+    const recommendations = Array.isArray(parsed.recommendations)
+      ? parsed.recommendations.slice(0, 4).map((rec, index) => {
+          const rawPriority = String(rec.priority || '');
+          const priority: 'Tinggi' | 'Sedang' | 'Pengayaan' =
+            rawPriority === 'Tinggi' || rawPriority === 'Sedang' || rawPriority === 'Pengayaan'
+              ? rawPriority
+              : isEnrichment
+                ? 'Pengayaan'
+                : 'Sedang';
+          return {
+            id: `ai_mod_${index + 1}_${Date.now()}`,
+            subjectName: String(rec.subjectName || cleanTopics[index]?.subjectName || 'Umum'),
+            topicTitle: String(rec.topicTitle || cleanTopics[index]?.topicTitle || 'Materi Tugas'),
+            moduleTitle: String(rec.moduleTitle || 'Modul Penguatan Materi'),
+            priority,
+            estimatedMinutes: Math.max(10, Math.min(60, Number(rec.estimatedMinutes) || 20)),
+            whyRecommended: String(rec.whyRecommended || ''),
+            keyConcepts: Array.isArray(rec.keyConcepts)
+              ? rec.keyConcepts.filter(Boolean).slice(0, 4).map(String)
+              : [],
+            studySteps: Array.isArray(rec.studySteps)
+              ? rec.studySteps.filter(Boolean).slice(0, 4).map(String)
+              : [],
+            miniPracticeQuestion: String(rec.miniPracticeQuestion || ''),
+            miniPracticeHint: String(rec.miniPracticeHint || ''),
+            matchedSchoolModuleTitle: String(rec.matchedSchoolModuleTitle || '').trim(),
+          };
+        })
+      : [];
+
+    if (recommendations.length === 0) {
+      return res.status(502).json({
+        code: 'AI_EMPTY_RESPONSE',
+        message: 'Layanan AI tidak mengembalikan daftar rekomendasi modul. Silakan coba lagi.',
+      });
+    }
+
+    return res.json({
+      modelUsed,
+      summaryInsight:
+        String(parsed.summaryInsight || '').trim() ||
+        'Fokuskan belajar mandiri pada topik prioritas berikut untuk mengejar rata-rata kelas.',
+      recommendations,
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err, 'rekomendasi modul belajar AI');
+    console.error('Error /api/student/module-recommendations:', err);
+    return res.status(mapped.status).json({
+      code: mapped.code,
+      message: mapped.message,
+    });
+  }
+});
+
 async function startServer() {
   const httpServer = http.createServer(app);
   httpServer.keepAliveTimeout = 65_000;
@@ -1394,10 +2468,23 @@ async function startServer() {
               enforce: 'post',
               transform(code: string, id: string) {
                 if (id.includes('vite/dist/client/client.mjs')) {
-                  return code.replace(
-                    'transport.connect(createHMRHandler(handleMessage));',
-                    '/* HMR WebSocket disabled in preview environment */'
-                  );
+                  return code
+                    .replace(
+                      'transport.connect(createHMRHandler(handleMessage));',
+                      '/* HMR WebSocket disabled in preview environment */'
+                    )
+                    .replace(
+                      'setupForwardConsoleHandler(transport, forwardConsole);',
+                      '/* Console forwarding disabled when HMR WebSocket is off */'
+                    )
+                    .replace(
+                      'else throw new SendBeforeConnectError("send was called before connect");',
+                      'else return;'
+                    )
+                    .replace(
+                      'else throw new SendBeforeConnectError("invoke was called before connect");',
+                      'else return;'
+                    );
                 }
                 return null;
               },

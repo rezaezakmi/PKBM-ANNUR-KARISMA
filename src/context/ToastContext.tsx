@@ -2,6 +2,12 @@ import React, { createContext, useCallback, useContext, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { createToastVariants, useAdaptiveMotion } from '../config/animations';
+import {
+  playError,
+  playNotification,
+  playSuccess,
+  playWarning,
+} from '../utils/soundEffects';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
@@ -11,6 +17,7 @@ interface ToastOptions {
   actionLabel?: string;
   onAction?: () => void;
   durationMs?: number;
+  silent?: boolean;
 }
 
 interface ToastItem {
@@ -52,6 +59,14 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const durationMs = options?.durationMs ?? TOAST_LIFETIME_MS;
+
+      if (!options?.silent) {
+        if (type === 'error') playError();
+        else if (type === 'warning') playWarning();
+        else if (type === 'info') playNotification();
+        else playSuccess();
+      }
+
       setToasts((prev) => [
         ...prev.slice(-3),
         {

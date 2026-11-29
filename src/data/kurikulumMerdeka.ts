@@ -443,9 +443,11 @@ function containsKeywordWord(normText: string, kw: string): boolean {
 export function detectSubjectGroupsFromText(text: string): SubjectGroupKey[] {
   const norm = String(text || '').trim().toLowerCase();
   if (!norm) return [];
+  const normWithoutIpas = norm.replace(/ilmu pengetahuan alam dan sosial/g, ' ');
   const found: SubjectGroupKey[] = [];
   for (const def of SUBJECT_GROUP_DEFINITIONS) {
-    if (def.keywords.some((kw) => containsKeywordWord(norm, kw))) {
+    const targetText = def.key === 'ipa' ? normWithoutIpas : norm;
+    if (def.keywords.some((kw) => containsKeywordWord(targetText, kw))) {
       found.push(def.key);
     }
   }
@@ -687,3 +689,249 @@ export function getTeacherSubjectsForClassOrPaket(
 
   return pool;
 }
+
+export interface ResolvedSubjectTeacher {
+  teacher: Teacher | null;
+  fullName: string;
+  nip: string;
+  source:
+    | 'assignment_class'
+    | 'assignment_paket'
+    | 'teacher_profile'
+    | 'assignment_group'
+    | 'canonical'
+    | 'none';
+}
+
+/**
+ * Mencari data Guru (beserta NIP) berdasarkan nama penyusun yang tersimpan di riwayat dokumen/ujian.
+ */
+export function findTeacherByDisplayName(
+  displayName: string | undefined,
+  teachers: Teacher[]
+): { teacher: Teacher | null; fullName: string; nip: string } {
+  const cleanName = String(displayName || '').trim();
+  if (!cleanName) return { teacher: null, fullName: '', nip: '' };
+
+  const normTarget = normalizeTeacherLookupName(cleanName);
+  const direct = teachers.find(
+    (t) => normalizeTeacherLookupName(t.fullName) === normTarget
+  );
+  if (direct) {
+    return { teacher: direct, fullName: direct.fullName, nip: direct.nip || '' };
+  }
+
+  const canonical = findCanonicalTeacherByName(cleanName);
+  if (canonical) {
+    const liveMatch = teachers.find(
+      (t) =>
+        t.id === canonical.id ||
+        findCanonicalTeacherByName(t.fullName)?.id === canonical.id
+    );
+    if (liveMatch) {
+      return { teacher: liveMatch, fullName: liveMatch.fullName, nip: liveMatch.nip || '' };
+    }
+    return { teacher: null, fullName: canonical.fullName, nip: canonical.nip };
+  }
+
+  return { teacher: null, fullName: cleanName, nip: '' };
+}
+
+/**
+ * Single Source of Truth untuk menentukan Guru Mata Pelajaran / Penyusun yang tepat
+ * berdasarkan Mata Pelajaran, Program Paket, dan (opsional) Kelas/Rombel.
+ *
+ * Prioritas resolusi:
+ * 1. Penugasan aktif tepat pada Kelas & Paket tersebut.
+ * 2. Penugasan aktif pada Paket tersebut untuk mapel / rumpun yang sama.
+ * 3. Data Master Guru aktif di Firestore (berdasarkan pemetaan mapel & bidang keahlian).
+ * 4. Penugasan aktif pada rumpun mapel yang sama di paket lain.
+ * 5. Pemetaan resmi 7 Guru PKBM Annur Karisma (disinkronkan dengan data live Firestore jika ada).
+ */
+export function resolveTeacherForSubject(params: {
+  mapelName: string;
+  paket: PaketType;
+  kelasName?: string;
+  subjects: Subject[];
+  teachers: Teacher[];
+  assignments: TeachingAssignment[];
+}): ResolvedSubjectTeacher {
+  const { mapelName, paket, kelasName, subjects, teachers, assignments } = params;
+  const cleanMapel = String(mapelName || '').trim();
+  if (!cleanMapel) {
+    return { teacher: null, fullName: '', nip: '', source: 'none' };
+  }
+
+  const normMapel = cleanMapel.toLowerCase();
+  const normKelas = String(kelasName || '').trim().toLowerCase();
+
+  // Temukan objek Subject terbaik (utamakan pada Paket yang sama)
+  const matchedSubject =
+    subjects.find((s) => s.paket === paket && s.name.trim().toLowerCase() === normMapel) ||
+    subjects.find((s) => s.name.trim().toLowerCase() === normMapel) ||
+    KURIKULUM_MERDEKA_SUBJECTS.find(
+      (s) => s.paket === paket && s.name.trim().toLowerCase() === normMapel
+    ) ||
+    KURIKULUM_MERDEKA_SUBJECTS.find((s) => s.name.trim().toLowerCase() === normMapel) ||
+    null;
+
+  const subjectGroup: SubjectGroupKey | null = matchedSubject
+    ? detectSubjectGroupFromSubject(matchedSubject)
+    : detectSubjectGroupFromText(cleanMapel);
+
+  const activeTeachers = teachers.filter(
+    (t) => t.status === 'Aktif' && !isLegacyDummyTeacherName(t.fullName)
+  );
+  const teacherPool = activeTeachers.length > 0 ? activeTeachers : teachers;
+
+  const resolveLiveTeacher = (
+    teacherId?: string,
+    teacherName?: string
+  ): { teacher: Teacher | null; fullName: string; nip: string } => {
+    if (teacherId) {
+      const byId = teacherPool.find((t) => t.id === teacherId);
+      if (byId) return { teacher: byId, fullName: byId.fullName, nip: byId.nip || '' };
+    }
+    if (teacherName) {
+      const byName = findTeacherByDisplayName(teacherName, teacherPool);
+      if (byName.fullName) return byName;
+    }
+    return { teacher: null, fullName: String(teacherName || '').trim(), nip: '' };
+  };
+
+  const validAssignments = assignments.filter(
+    (a) =>
+      a.status === 'Aktif' &&
+      Boolean(a.teacherName) &&
+      !isLegacyDummyTeacherName(a.teacherName)
+  );
+
+  const assignmentMatchesSubject = (
+    a: TeachingAssignment,
+    allowGroupMatch: boolean
+  ): boolean => {
+    if (matchedSubject && a.subjectId === matchedSubject.id) return true;
+    if (a.subjectName.trim().toLowerCase() === normMapel) return true;
+    if (!allowGroupMatch || !subjectGroup) return false;
+    const subObj = subjects.find((s) => s.id === a.subjectId);
+    const asgGroup = subObj
+      ? detectSubjectGroupFromSubject(subObj)
+      : detectSubjectGroupFromText(a.subjectName);
+    return asgGroup === subjectGroup;
+  };
+
+  // 1. Penugasan langsung pada Kelas + Paket + Mapel tersebut
+  if (normKelas) {
+    const exactClassAsg =
+      validAssignments.find(
+        (a) =>
+          a.paket === paket &&
+          a.className.trim().toLowerCase() === normKelas &&
+          assignmentMatchesSubject(a, false)
+      ) ||
+      validAssignments.find(
+        (a) =>
+          a.paket === paket &&
+          a.className.trim().toLowerCase() === normKelas &&
+          assignmentMatchesSubject(a, true)
+      );
+
+    if (exactClassAsg) {
+      const resolved = resolveLiveTeacher(exactClassAsg.teacherId, exactClassAsg.teacherName);
+      if (resolved.fullName) {
+        return { ...resolved, source: 'assignment_class' };
+      }
+    }
+  }
+
+  // 2. Penugasan aktif pada Paket & Mapel/Rumpun yang sama
+  const paketAsg =
+    validAssignments.find((a) => a.paket === paket && assignmentMatchesSubject(a, false)) ||
+    validAssignments.find((a) => a.paket === paket && assignmentMatchesSubject(a, true));
+
+  if (paketAsg) {
+    const resolved = resolveLiveTeacher(paketAsg.teacherId, paketAsg.teacherName);
+    if (resolved.fullName) {
+      return { ...resolved, source: 'assignment_paket' };
+    }
+  }
+
+  // 3. Cocokkan dari profil Master Guru aktif (pemetaan resmi & bidang keahlian multi-mapel)
+  const effectiveSubjectsForLookup: Subject[] =
+    subjects.length > 0
+      ? subjects
+      : (KURIKULUM_MERDEKA_SUBJECTS as Subject[]);
+
+  for (const t of teacherPool) {
+    const teacherSubs = resolveSubjectsForTeacherInPaket(t, paket, effectiveSubjectsForLookup);
+    const hasExactSub = teacherSubs.some(
+      (s) =>
+        (matchedSubject && s.id === matchedSubject.id) ||
+        s.name.trim().toLowerCase() === normMapel ||
+        (subjectGroup !== null && detectSubjectGroupFromSubject(s) === subjectGroup)
+    );
+    if (hasExactSub) {
+      return { teacher: t, fullName: t.fullName, nip: t.nip || '', source: 'teacher_profile' };
+    }
+  }
+
+  if (subjectGroup) {
+    for (const t of teacherPool) {
+      const specGroups = detectSubjectGroupsFromText(t.specialization);
+      if (specGroups.includes(subjectGroup)) {
+        return { teacher: t, fullName: t.fullName, nip: t.nip || '', source: 'teacher_profile' };
+      }
+    }
+  }
+
+  // 4. Penugasan aktif untuk rumpun mapel yang sama di paket lain
+  if (subjectGroup) {
+    const crossPaketAsg = validAssignments.find((a) => assignmentMatchesSubject(a, true));
+    if (crossPaketAsg) {
+      const resolved = resolveLiveTeacher(crossPaketAsg.teacherId, crossPaketAsg.teacherName);
+      if (resolved.fullName) {
+        return { ...resolved, source: 'assignment_group' };
+      }
+    }
+  }
+
+  // 5. Fallback pemetaan resmi 7 Guru PKBM Annur Karisma (disinkronkan dengan data live jika ada)
+  const canonicalMatch = CANONICAL_PKBM_TEACHERS.find((ct) => {
+    if (matchedSubject) {
+      const paketIds = ct.subjectIdsByPaket[paket] || [];
+      if (paketIds.includes(matchedSubject.id)) return true;
+      const allIds = Object.values(ct.subjectIdsByPaket).flat();
+      if (allIds.includes(matchedSubject.id)) return true;
+    }
+    if (subjectGroup) {
+      const ctGroups = detectSubjectGroupsFromText(ct.specialization);
+      if (ctGroups.includes(subjectGroup)) return true;
+    }
+    return false;
+  });
+
+  if (canonicalMatch) {
+    const liveMatch = teacherPool.find(
+      (t) =>
+        t.id === canonicalMatch.id ||
+        findCanonicalTeacherByName(t.fullName)?.id === canonicalMatch.id
+    );
+    if (liveMatch) {
+      return {
+        teacher: liveMatch,
+        fullName: liveMatch.fullName,
+        nip: liveMatch.nip || '',
+        source: 'canonical',
+      };
+    }
+    return {
+      teacher: null,
+      fullName: canonicalMatch.fullName,
+      nip: canonicalMatch.nip,
+      source: 'canonical',
+    };
+  }
+
+  return { teacher: null, fullName: '', nip: '', source: 'none' };
+}
+

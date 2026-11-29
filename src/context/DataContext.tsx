@@ -1,8 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  collection,
   deleteDoc,
-  doc,
   getDoc,
   getDocs,
   limit,
@@ -14,9 +12,59 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { onIdTokenChanged } from 'firebase/auth';
 import { ref as storageRef, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { DEFAULT_PKBM_LOGO, isLegacyDummyLogo, resolveSchoolLogo } from '../assets/branding';
-import { db, handleFirestoreError, normalizeUsername, OperationType, storage } from '../lib/firebase';
+import {
+  DEFAULT_PKBM_LOGO,
+  getDefaultInstitutionLogo,
+  isLegacyDummyLogo,
+  resolveSchoolLogo,
+} from '../assets/branding';
+import {
+  auth,
+  db,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
+  handleFirestoreError,
+  normalizeUsername,
+  OperationType,
+  storage,
+} from '../lib/firebase';
+import {
+  cancelPendingMutationByDedupeKey,
+  clearSwSyncContext,
+  enqueueOfflineMutation,
+  isLikelyOfflineError,
+  isPermanentFirestoreRuleError,
+  listPendingMutations,
+  markPendingMutationAttempt,
+  OfflineMutationRecord,
+  registerBackgroundSync,
+  removePendingMutation,
+  saveSwSyncContext,
+  subscribeOfflineQueueChanges,
+} from '../utils/offlineSyncQueue';
+import {
+  getAllLocalMonthlyProgressLogs,
+  markLocalMonthlyProgressDeleted,
+  putLocalMonthlyProgressLog,
+  syncRemoteMonthlyProgressToIdb,
+} from '../utils/monthlyActivityIdb';
+import {
+  getTenantStorageKey,
+  INSTITUTION_CONFIGS,
+  InstitutionId,
+  isDemoAccountRecord,
+  isDemoClassRecord,
+  isDemoPlaceholderAddress,
+  isDemoPlaceholderContact,
+  isDemoPlaceholderSchoolName,
+  isDemoSubjectRecord,
+  isDemoTextLabel,
+  tenantCollection,
+  tenantDoc,
+} from '../lib/institution';
+import { repairAllAccountLoginsAndLinks } from '../services/accountService';
 import { loadStoredCredentials, saveStoredCredentials } from '../utils/credentialStore';
 import {
   extractGradeHint,
@@ -71,10 +119,31 @@ import {
   SEED_TEACHING_DOCUMENTS,
 } from '../data/seedData';
 import {
+  ANNAILA_SCHOOL_SETTINGS,
+  ANNAILA_SEED_ANNOUNCEMENTS,
+  ANNAILA_SEED_ASSIGNMENTS,
+  ANNAILA_SEED_ATTENDANCE_SESSIONS,
+  ANNAILA_SEED_CLASSES,
+  ANNAILA_SEED_EXAMS,
+  ANNAILA_SEED_GRADE_RECORDS,
+  ANNAILA_SEED_GRADE_WEIGHTS,
+  ANNAILA_SEED_ONLINE_CLASSES,
+  ANNAILA_SEED_STUDENTS,
+  ANNAILA_SEED_SUBJECTS,
+  ANNAILA_SEED_TASKS,
+  ANNAILA_SEED_TASK_SUBMISSIONS,
+  ANNAILA_SEED_TEACHERS,
+  ANNAILA_SEED_TEACHING_DOCUMENTS,
+  ANNAILA_STAMP_SVG,
+} from '../data/annailaSeedData';
+import {
   ActivityGalleryPhoto,
+  AdminTuTab,
   Announcement,
   AttendanceSession,
   Classroom,
+  DirectMessage,
+  DirectMessageTopic,
   EssayGradeEntry,
   ExamPackage,
   ExamQuestion,
@@ -82,6 +151,9 @@ import {
   GallerySlotId,
   GradeRecord,
   GradeWeightConfig,
+  IssuedDocument,
+  MonthlyActivityProgressLog,
+  MonthlyProgressCategory,
   OnlineClassComment,
   OnlineClassProgress,
   OnlineClassSession,
@@ -98,6 +170,7 @@ import {
   TeacherTask,
   TeachingAssignment,
   TeachingDocument,
+  TuArchiveDocument,
   UserProfile,
 } from '../types/siakad';
 import {
@@ -132,6 +205,9 @@ interface LocalCachePayload {
   assignments: TeachingAssignment[];
   announcements: Announcement[];
   teachingDocuments?: TeachingDocument[];
+  issuedDocuments?: IssuedDocument[];
+  adminTuTabs?: AdminTuTab[];
+  tuArchives?: TuArchiveDocument[];
   questionBank?: QuestionBankItem[];
   exams?: ExamPackage[];
   examSubmissions?: ExamSubmission[];
@@ -143,9 +219,69 @@ interface LocalCachePayload {
   onlineClasses?: OnlineClassSession[];
   onlineClassProgress?: OnlineClassProgress[];
   onlineClassComments?: OnlineClassComment[];
+  directMessages?: DirectMessage[];
 }
 
-function buildSeedState(ownerUid = 'demo_admin_01'): LocalCachePayload {
+function buildSeedState(
+  ownerUid = 'demo_admin_01',
+  institutionId: InstitutionId = 'annur_karisma'
+): LocalCachePayload {
+  if (institutionId === 'an_naila') {
+    return {
+      schoolSettings: ANNAILA_SCHOOL_SETTINGS,
+      classes: ANNAILA_SEED_CLASSES.map((c) => ({ ...c, createdBy: ownerUid })),
+      teachers: ANNAILA_SEED_TEACHERS.map((t) => ({
+        ...t,
+        accessUids: [ownerUid],
+        createdBy: ownerUid,
+      })),
+      subjects: ANNAILA_SEED_SUBJECTS.map((s) => ({ ...s, createdBy: ownerUid })),
+      students: ANNAILA_SEED_STUDENTS.map((s) => ({
+        ...s,
+        accessUids: [ownerUid],
+        createdBy: ownerUid,
+      })),
+      assignments: ANNAILA_SEED_ASSIGNMENTS.map((a) => ({
+        ...a,
+        accessUids: [ownerUid],
+        createdBy: ownerUid,
+      })),
+      announcements: ANNAILA_SEED_ANNOUNCEMENTS,
+      teachingDocuments: ANNAILA_SEED_TEACHING_DOCUMENTS.map((d) => ({
+        ...d,
+        accessUids: [ownerUid],
+      })),
+      issuedDocuments: [],
+      questionBank: [],
+      exams: ANNAILA_SEED_EXAMS.map((e) => ({ ...e, accessUids: [ownerUid] })),
+      examSubmissions: [],
+      attendanceSessions: ANNAILA_SEED_ATTENDANCE_SESSIONS.map((att) => ({
+        ...att,
+        accessUids: [ownerUid],
+      })),
+      tasks: ANNAILA_SEED_TASKS.map((t) => ({ ...t, accessUids: [ownerUid, t.teacherUid] })),
+      taskSubmissions: ANNAILA_SEED_TASK_SUBMISSIONS.map((ts) => ({
+        ...ts,
+        accessUids: [ownerUid],
+      })),
+      gradeWeights: ANNAILA_SEED_GRADE_WEIGHTS.map((gw) => ({
+        ...gw,
+        accessUids: [ownerUid, gw.ownerUid],
+      })),
+      gradeRecords: ANNAILA_SEED_GRADE_RECORDS.map((gr) => ({
+        ...gr,
+        accessUids: [ownerUid, gr.ownerUid],
+      })),
+      onlineClasses: ANNAILA_SEED_ONLINE_CLASSES.map((oc) => ({
+        ...oc,
+        accessUids: [ownerUid, oc.teacherUid],
+      })),
+      onlineClassProgress: [],
+      onlineClassComments: [],
+      directMessages: [],
+    };
+  }
+
   return {
     schoolSettings: DEFAULT_SCHOOL_SETTINGS,
     classes: SEED_CLASSES.map((c) => ({ ...c, createdBy: ownerUid })),
@@ -155,6 +291,7 @@ function buildSeedState(ownerUid = 'demo_admin_01'): LocalCachePayload {
     assignments: SEED_ASSIGNMENTS.map((a) => ({ ...a, accessUids: [ownerUid], createdBy: ownerUid })),
     announcements: SEED_ANNOUNCEMENTS,
     teachingDocuments: SEED_TEACHING_DOCUMENTS.map((d) => ({ ...d, accessUids: [ownerUid] })),
+    issuedDocuments: [],
     questionBank: SEED_QUESTION_BANK.map((q) => ({ ...q, accessUids: [ownerUid] })),
     exams: SEED_EXAMS.map((e) => ({ ...e, accessUids: [ownerUid] })),
     examSubmissions: SEED_EXAM_SUBMISSIONS.map((sub) => ({ ...sub, accessUids: [ownerUid] })),
@@ -166,6 +303,7 @@ function buildSeedState(ownerUid = 'demo_admin_01'): LocalCachePayload {
     onlineClasses: SEED_ONLINE_CLASSES.map((oc) => ({ ...oc, accessUids: [ownerUid, oc.teacherUid] })),
     onlineClassProgress: SEED_ONLINE_CLASS_PROGRESS,
     onlineClassComments: SEED_ONLINE_CLASS_COMMENTS,
+    directMessages: [],
   };
 }
 
@@ -187,6 +325,9 @@ interface DataContextValue {
   assignments: TeachingAssignment[];
   announcements: Announcement[];
   teachingDocuments: TeachingDocument[];
+  issuedDocuments: IssuedDocument[];
+  adminTuTabs: AdminTuTab[];
+  tuArchives: TuArchiveDocument[];
   questionBank: QuestionBankItem[];
   exams: ExamPackage[];
   examSubmissions: ExamSubmission[];
@@ -198,19 +339,52 @@ interface DataContextValue {
   onlineClasses: OnlineClassSession[];
   onlineClassProgress: OnlineClassProgress[];
   onlineClassComments: OnlineClassComment[];
+  directMessages: DirectMessage[];
+  monthlyProgressLogs: MonthlyActivityProgressLog[];
   accounts: UserProfile[];
   issuedCredentialsMap: Record<string, SessionIssuedCredential>;
   loading: boolean;
   selectedProgram: 'Semua' | PaketType;
   setSelectedProgram: (program: 'Semua' | PaketType) => void;
   updateSchoolSettings: (next: SchoolSettings) => Promise<void>;
+  restoreTeacherExamDraftsAndAccess: () => Promise<{
+    restoredDrafts: number;
+    restoredPublished: number;
+    syncedAccessCount: number;
+  }>;
+  cleanupDemoAccountsSubjectsAndClasses: () => Promise<{
+    deletedAccounts: number;
+    deletedSubjects: number;
+    deletedClasses: number;
+    deletedTeachers: number;
+    deletedStudents: number;
+    deletedAssignments: number;
+  }>;
+  restoreAllOfficialData: () => Promise<{
+    classesRestored: number;
+    studentsRestored: number;
+    teachersRestored: number;
+    restoredCollections: string[];
+  }>;
   uploadSchoolAsset: (file: File, key: string) => Promise<string>;
   uploadTaskFile: (
     file: File,
     folder: string,
     onProgress?: (pct: number) => void
   ) => Promise<TaskAttachment>;
-  saveStudent: (item: Omit<Student, 'id' | 'createdBy' | 'accessUids' | 'ownerUid'> & { id?: string; ownerUid?: string }) => Promise<void>;
+  saveStudent: (item: Omit<Student, 'id' | 'createdBy' | 'accessUids' | 'ownerUid'> & { id?: string; ownerUid?: string }) => Promise<Student>;
+  updateOwnStudentProfile: (
+    studentId: string,
+    updates: {
+      fullName: string;
+      nisn?: string;
+      gender: 'L' | 'P';
+      guardianName?: string;
+      email?: string;
+      phone?: string;
+      address?: string;
+    }
+  ) => Promise<void>;
   deleteStudent: (id: string) => Promise<void>;
   importStudentsBatch: (
     rows: Array<Partial<Student> & { rowNumber?: number }>,
@@ -261,12 +435,35 @@ interface DataContextValue {
     item: Omit<TeachingDocument, 'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => Promise<TeachingDocument>;
   deleteTeachingDocument: (id: string) => Promise<void>;
+  saveIssuedDocument: (
+    item: Omit<IssuedDocument, 'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+      accessUids?: string[];
+    }
+  ) => Promise<IssuedDocument>;
+  deleteIssuedDocument: (id: string) => Promise<void>;
+  uploadTuArchiveFile: (
+    file: File,
+    onProgress?: (pct: number) => void
+  ) => Promise<{ fileName: string; fileMimeType: string; fileSizeBytes: number; fileUrl: string }>;
+  saveAdminTuTab: (
+    item: Pick<AdminTuTab, 'name' | 'description' | 'codePrefix'> & { id?: string; orderIndex?: number }
+  ) => Promise<AdminTuTab>;
+  deleteAdminTuTab: (tabId: string) => Promise<void>;
+  saveTuArchiveDocument: (
+    item: Omit<
+      TuArchiveDocument,
+      'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'
+    > & { id?: string; accessUids?: string[] }
+  ) => Promise<TuArchiveDocument>;
+  deleteTuArchiveDocument: (id: string) => Promise<void>;
   saveQuestionBankItem: (
     item: Omit<QuestionBankItem, 'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => Promise<QuestionBankItem>;
   deleteQuestionBankItem: (id: string) => Promise<void>;
   saveExamPackage: (
-    item: Omit<ExamPackage, 'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'> & { id?: string }
+    item: Omit<ExamPackage, 'id' | 'ownerUid' | 'accessUids' | 'createdAt' | 'updatedAt'> & { id?: string },
+    options?: { announceToStudents?: boolean }
   ) => Promise<ExamPackage>;
   deleteExamPackage: (id: string) => Promise<void>;
   submitStudentExam: (
@@ -353,6 +550,41 @@ interface DataContextValue {
   ) => Promise<OnlineClassComment>;
   togglePinOnlineClassComment: (commentId: string, nextPinned: boolean) => Promise<void>;
   deleteOnlineClassComment: (commentId: string) => Promise<void>;
+  sendDirectMessage: (payload: {
+    threadId: string;
+    recipientUid: string;
+    recipientName: string;
+    recipientRole: UserProfile['role'];
+    participantUids: string[];
+    studentId: string;
+    teacherId: string;
+    className: string;
+    paket: PaketType;
+    topic: DirectMessageTopic;
+    contextTitle: string;
+    message: string;
+  }) => Promise<DirectMessage>;
+  markThreadMessagesRead: (threadId: string) => Promise<void>;
+  deleteDirectMessage: (messageId: string) => Promise<void>;
+  saveMonthlyProgressLog: (item: {
+    id?: string;
+    monthKey: string;
+    studentId: string;
+    studentUid?: string;
+    studentName: string;
+    studentNis: string;
+    paket: PaketType;
+    classId: string;
+    className: string;
+    subjectName: string;
+    category: MonthlyProgressCategory;
+    progressPercent: number;
+    summaryNote: string;
+    followUpPlan: string;
+    teacherId?: string;
+    teacherName?: string;
+  }) => Promise<{ log: MonthlyActivityProgressLog; savedOffline: boolean }>;
+  deleteMonthlyProgressLog: (logId: string) => Promise<{ deletedOffline: boolean }>;
   activityGalleryPhotos: ActivityGalleryPhoto[];
   saveActivityGalleryPhoto: (
     slotId: GallerySlotId,
@@ -365,6 +597,11 @@ interface DataContextValue {
   ) => Promise<void>;
   resetActivityGalleryPhoto: (slotId: GallerySlotId) => Promise<void>;
   updateUserProfileAvatar: (uid: string, avatarUrl: string) => Promise<void>;
+  pendingOfflineSyncCount: number;
+  isBackgroundSyncing: boolean;
+  lastOfflineSyncAt: string | null;
+  lastOfflineSyncError: string | null;
+  syncOfflineQueueNow: () => Promise<{ syncedCount: number; remainingCount: number }>;
   resetDemoData: () => void;
 }
 
@@ -477,18 +714,27 @@ function compressImageToDataUrl(
   });
 }
 
-function applyBrandingSideEffects(branding: {
-  logoUrl?: string;
-  schoolName?: string;
-  slogan?: string;
-}) {
-  const effectiveLogo = resolveSchoolLogo(branding.logoUrl);
+function applyBrandingSideEffects(
+  branding: {
+    logoUrl?: string;
+    schoolName?: string;
+    slogan?: string;
+  },
+  institutionId: InstitutionId = 'annur_karisma'
+) {
+  const effectiveLogo = resolveSchoolLogo(branding.logoUrl, institutionId);
+  const fallbackName = INSTITUTION_CONFIGS[institutionId]?.name || 'PKBM ANNUR KARISMA';
+  const safeSchoolName =
+    branding.schoolName &&
+    !(institutionId === 'annur_karisma' && isDemoPlaceholderSchoolName(branding.schoolName))
+      ? branding.schoolName
+      : fallbackName;
   try {
     localStorage.setItem(
-      'siakad_public_branding_v1',
+      getTenantStorageKey('siakad_public_branding_v1', institutionId),
       JSON.stringify({
         logoUrl: effectiveLogo,
-        schoolName: branding.schoolName || 'PKBM ANNUR KARISMA',
+        schoolName: safeSchoolName,
         slogan: branding.slogan || '',
       })
     );
@@ -510,8 +756,28 @@ function applyBrandingSideEffects(branding: {
 }
 
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { authMode, firebaseUser, profile, isBootstrappedAdmin } = useAuth();
-  const initialSeed = buildSeedState();
+  const {
+    authMode,
+    firebaseUser,
+    profile,
+    isBootstrappedAdmin,
+    institutionId,
+    updateOwnBasicIdentity,
+  } = useAuth();
+  const tCol = useCallback(
+    (colName: string) => tenantCollection(db, institutionId, colName),
+    [institutionId]
+  );
+  const tDoc = useCallback(
+    (colName: string, docId: string) => tenantDoc(db, institutionId, colName, docId),
+    [institutionId]
+  );
+  const defaultSchoolSettingsForInst =
+    institutionId === 'an_naila' ? ANNAILA_SCHOOL_SETTINGS : DEFAULT_SCHOOL_SETTINGS;
+  const defaultStampForInst =
+    institutionId === 'an_naila' ? ANNAILA_STAMP_SVG : DEFAULT_STAMP_SVG;
+
+  const initialSeed = useMemo(() => buildSeedState('demo_admin_01', institutionId), [institutionId]);
 
   const [schoolSettings, setSchoolSettings] = useState<SchoolSettings>(initialSeed.schoolSettings);
   const [students, setStudents] = useState<Student[]>(initialSeed.students);
@@ -523,6 +789,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [teachingDocuments, setTeachingDocuments] = useState<TeachingDocument[]>(
     initialSeed.teachingDocuments || []
   );
+  const [issuedDocuments, setIssuedDocuments] = useState<IssuedDocument[]>(
+    initialSeed.issuedDocuments || []
+  );
+  const [adminTuTabs, setAdminTuTabs] = useState<AdminTuTab[]>(initialSeed.adminTuTabs || []);
+  const [tuArchives, setTuArchives] = useState<TuArchiveDocument[]>(initialSeed.tuArchives || []);
   const [questionBank, setQuestionBank] = useState<QuestionBankItem[]>(
     initialSeed.questionBank || []
   );
@@ -552,22 +823,67 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [onlineClassComments, setOnlineClassComments] = useState<OnlineClassComment[]>(
     initialSeed.onlineClassComments || []
   );
+  const [directMessages, setDirectMessages] = useState<DirectMessage[]>(
+    initialSeed.directMessages || []
+  );
+  const [monthlyProgressLogs, setMonthlyProgressLogs] = useState<MonthlyActivityProgressLog[]>([]);
   const [accounts, setAccounts] = useState<UserProfile[]>([]);
-  const [activityGalleryPhotos, setActivityGalleryPhotos] = useState<ActivityGalleryPhoto[]>(
-    readCachedPublicGalleryPhotos
+  const [activityGalleryPhotos, setActivityGalleryPhotos] = useState<ActivityGalleryPhoto[]>(() =>
+    readCachedPublicGalleryPhotos(institutionId)
   );
   const [issuedCredentialsMap, setIssuedCredentialsMap] = useState<
     Record<string, SessionIssuedCredential>
-  >(() => loadStoredCredentials());
+  >(() => loadStoredCredentials(institutionId));
   const [loading, setLoading] = useState(true);
   const [rawSelectedProgram, setRawSelectedProgram] = useState<'Semua' | PaketType>(
     readInitialGlobalProgram
   );
+  const [pendingOfflineMutations, setPendingOfflineMutations] = useState<OfflineMutationRecord[]>([]);
+  const [isBackgroundSyncing, setIsBackgroundSyncing] = useState(false);
+  const [lastOfflineSyncAt, setLastOfflineSyncAt] = useState<string | null>(null);
+  const [lastOfflineSyncError, setLastOfflineSyncError] = useState<string | null>(null);
+  const syncInProgressRef = useRef(false);
   const seededRef = useRef(false);
   const seededOnlineClassesRef = useRef(false);
   const autoReconciledCipanasRef = useRef(false);
   const autoReconciledTeachersRef = useRef(false);
   const storageUnavailableRef = useRef(false);
+  const prevInstitutionRef = useRef<InstitutionId>(institutionId);
+
+  // Reset total state & refs saat berpindah lembaga agar tidak ada data tersisa dari lembaga lain
+  useEffect(() => {
+    if (prevInstitutionRef.current === institutionId) return;
+    prevInstitutionRef.current = institutionId;
+    seededRef.current = false;
+    seededOnlineClassesRef.current = false;
+    autoReconciledCipanasRef.current = false;
+    autoReconciledTeachersRef.current = false;
+    const fresh = buildSeedState(firebaseUser?.uid || 'demo_admin_01', institutionId);
+    setSchoolSettings(fresh.schoolSettings);
+    setStudents(fresh.students);
+    setTeachers(fresh.teachers);
+    setSubjects(fresh.subjects);
+    setClasses(fresh.classes);
+    setAssignments(fresh.assignments);
+    setAnnouncements(fresh.announcements);
+    setTeachingDocuments(fresh.teachingDocuments || []);
+    setIssuedDocuments(fresh.issuedDocuments || []);
+    setQuestionBank(fresh.questionBank || []);
+    setExams(fresh.exams || []);
+    setExamSubmissions(fresh.examSubmissions || []);
+    setAttendanceSessions(fresh.attendanceSessions || []);
+    setTasks(fresh.tasks || []);
+    setTaskSubmissions(fresh.taskSubmissions || []);
+    setGradeWeights(fresh.gradeWeights || []);
+    setGradeRecords(fresh.gradeRecords || []);
+    setOnlineClasses(fresh.onlineClasses || []);
+    setOnlineClassProgress(fresh.onlineClassProgress || []);
+    setOnlineClassComments(fresh.onlineClassComments || []);
+    setDirectMessages(fresh.directMessages || []);
+    setAccounts([]);
+    setActivityGalleryPhotos(readCachedPublicGalleryPhotos(institutionId));
+    setIssuedCredentialsMap(loadStoredCredentials(institutionId));
+  }, [institutionId, firebaseUser?.uid]);
 
   // Hitung jumlah murid aktual per kelas/rombel secara real-time dan urutkan rapi per jenjang (Paket A -> B -> C)
   const hydratedClasses = useMemo<Classroom[]>(() => {
@@ -581,6 +897,441 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return sortClassesByJenjang(mapped);
   }, [classes, students]);
 
+  // Overlay antrean mutasi offline (IndexedDB) di atas data Firestore agar perubahan warga belajar
+  // langsung terlihat secara optimistis dan tetap bertahan meski halaman dimuat ulang saat offline.
+  const mergedExamSubmissions = useMemo<ExamSubmission[]>(() => {
+    const pending = pendingOfflineMutations.filter((m) => m.kind === 'exam_submission');
+    if (pending.length === 0) return examSubmissions;
+    const map = new Map<string, ExamSubmission>();
+    examSubmissions.forEach((item) => map.set(item.id, item));
+    pending.forEach((mut) => {
+      if (mut.optimisticRecord && 'examId' in mut.optimisticRecord) {
+        map.set(mut.docId, mut.optimisticRecord);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
+    );
+  }, [examSubmissions, pendingOfflineMutations]);
+
+  const mergedTaskSubmissions = useMemo<TaskSubmission[]>(() => {
+    const pending = pendingOfflineMutations.filter((m) => m.kind === 'task_submission');
+    if (pending.length === 0) return taskSubmissions;
+    const map = new Map<string, TaskSubmission>();
+    taskSubmissions.forEach((item) => map.set(item.id, item));
+    pending.forEach((mut) => {
+      if (mut.optimisticRecord && 'taskId' in mut.optimisticRecord) {
+        map.set(mut.docId, mut.optimisticRecord);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.updatedAt || b.submittedAt || '').localeCompare(
+        String(a.updatedAt || a.submittedAt || '')
+      )
+    );
+  }, [taskSubmissions, pendingOfflineMutations]);
+
+  const mergedOnlineClassProgress = useMemo<OnlineClassProgress[]>(() => {
+    const pending = pendingOfflineMutations.filter((m) => m.kind === 'online_class_progress');
+    if (pending.length === 0) return onlineClassProgress;
+    const map = new Map<string, OnlineClassProgress>();
+    onlineClassProgress.forEach((item) => map.set(item.id, item));
+    pending.forEach((mut) => {
+      if (
+        mut.optimisticRecord &&
+        'sessionId' in mut.optimisticRecord &&
+        'progressPercent' in mut.optimisticRecord
+      ) {
+        map.set(mut.docId, mut.optimisticRecord);
+      }
+    });
+    return Array.from(map.values());
+  }, [onlineClassProgress, pendingOfflineMutations]);
+
+  const mergedOnlineClassComments = useMemo<OnlineClassComment[]>(() => {
+    const pendingAdds = pendingOfflineMutations.filter(
+      (m) => m.kind === 'online_class_comment_add'
+    );
+    const pendingDeletes = new Set(
+      pendingOfflineMutations
+        .filter((m) => m.kind === 'online_class_comment_delete')
+        .map((m) => m.docId)
+    );
+    if (pendingAdds.length === 0 && pendingDeletes.size === 0) return onlineClassComments;
+    const map = new Map<string, OnlineClassComment>();
+    onlineClassComments.forEach((item) => {
+      if (!pendingDeletes.has(item.id)) {
+        map.set(item.id, item);
+      }
+    });
+    pendingAdds.forEach((mut) => {
+      if (
+        !pendingDeletes.has(mut.docId) &&
+        mut.optimisticRecord &&
+        'sessionId' in mut.optimisticRecord &&
+        'authorUid' in mut.optimisticRecord
+      ) {
+        map.set(mut.docId, mut.optimisticRecord);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    );
+  }, [onlineClassComments, pendingOfflineMutations]);
+
+  const mergedDirectMessages = useMemo<DirectMessage[]>(() => {
+    const pendingAdds = pendingOfflineMutations.filter(
+      (m) => m.kind === 'direct_message_add'
+    );
+    const pendingDeletes = new Set(
+      pendingOfflineMutations
+        .filter((m) => m.kind === 'direct_message_delete')
+        .map((m) => m.docId)
+    );
+    if (pendingAdds.length === 0 && pendingDeletes.size === 0) return directMessages;
+    const map = new Map<string, DirectMessage>();
+    directMessages.forEach((item) => {
+      if (!pendingDeletes.has(item.id)) {
+        map.set(item.id, item);
+      }
+    });
+    pendingAdds.forEach((mut) => {
+      if (
+        !pendingDeletes.has(mut.docId) &&
+        mut.optimisticRecord &&
+        'threadId' in mut.optimisticRecord
+      ) {
+        map.set(mut.docId, mut.optimisticRecord);
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+    );
+  }, [directMessages, pendingOfflineMutations]);
+
+  // Hydrate cached monthly progress logs from IndexedDB immediately on mount / institution switch
+  useEffect(() => {
+    let active = true;
+    void getAllLocalMonthlyProgressLogs(institutionId).then((cachedLogs) => {
+      if (!active) return;
+      if (cachedLogs.length > 0) {
+        setMonthlyProgressLogs((prev) => {
+          if (prev.length === 0) return cachedLogs;
+          const map = new Map<string, MonthlyActivityProgressLog>();
+          cachedLogs.forEach((item) => map.set(item.id, item));
+          prev.forEach((item) => {
+            if (item.localSyncState !== 'pending' && map.get(item.id)?.localSyncState === 'pending') {
+              return;
+            }
+            map.set(item.id, item);
+          });
+          return Array.from(map.values()).sort((a, b) =>
+            String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+          );
+        });
+      } else {
+        setMonthlyProgressLogs([]);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [institutionId]);
+
+  const mergedMonthlyProgressLogs = useMemo<MonthlyActivityProgressLog[]>(() => {
+    const pendingUpserts = pendingOfflineMutations.filter(
+      (m) => m.kind === 'monthly_progress_upsert' && m.institutionId === institutionId
+    );
+    const pendingDeletes = new Set(
+      pendingOfflineMutations
+        .filter((m) => m.kind === 'monthly_progress_delete' && m.institutionId === institutionId)
+        .map((m) => m.docId)
+    );
+    const map = new Map<string, MonthlyActivityProgressLog>();
+    monthlyProgressLogs.forEach((item) => {
+      if (!pendingDeletes.has(item.id)) {
+        map.set(item.id, item);
+      }
+    });
+    pendingUpserts.forEach((mut) => {
+      if (
+        !pendingDeletes.has(mut.docId) &&
+        mut.optimisticRecord &&
+        'monthKey' in mut.optimisticRecord &&
+        'summaryNote' in mut.optimisticRecord
+      ) {
+        map.set(mut.docId, {
+          ...mut.optimisticRecord,
+          localSyncState: 'pending',
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
+  }, [monthlyProgressLogs, pendingOfflineMutations, institutionId]);
+
+  const mergedAccounts = useMemo<UserProfile[]>(() => {
+    const pendingAvatars = pendingOfflineMutations.filter((m) => m.kind === 'profile_avatar');
+    if (pendingAvatars.length === 0) return accounts;
+    const avatarByUid = new Map<string, string>();
+    pendingAvatars.forEach((mut) => {
+      if (mut.optimisticRecord && 'avatarUrl' in mut.optimisticRecord) {
+        avatarByUid.set(mut.optimisticRecord.uid, mut.optimisticRecord.avatarUrl);
+      }
+    });
+    return accounts.map((acc) => {
+      if (!avatarByUid.has(acc.uid)) return acc;
+      const nextAvatar = avatarByUid.get(acc.uid) || '';
+      return { ...acc, avatarUrl: nextAvatar || undefined };
+    });
+  }, [accounts, pendingOfflineMutations]);
+
+  const refreshPendingOfflineQueue = useCallback(async () => {
+    if (authMode !== 'firebase' || !firebaseUser) {
+      setPendingOfflineMutations([]);
+      return [];
+    }
+    const items = await listPendingMutations({
+      institutionId,
+      userUid: firebaseUser.uid,
+    });
+    setPendingOfflineMutations(items);
+    return items;
+  }, [authMode, firebaseUser, institutionId]);
+
+  const refreshSwSyncAuthContext = useCallback(
+    async (forceRefresh = false) => {
+      if (authMode !== 'firebase' || !firebaseUser) {
+        await clearSwSyncContext();
+        return;
+      }
+      try {
+        const tokenResult = await firebaseUser.getIdTokenResult(forceRefresh);
+        const parsedExpiry = Date.parse(tokenResult.expirationTime);
+        await saveSwSyncContext({
+          projectId: FIREBASE_PROJECT_ID,
+          databaseId: FIREBASE_DATABASE_ID,
+          idToken: tokenResult.token,
+          tokenExpiresAt: Number.isFinite(parsedExpiry)
+            ? parsedExpiry
+            : Date.now() + 50 * 60 * 1000,
+          userUid: firebaseUser.uid,
+          institutionId,
+        });
+      } catch {
+        // Offline token refresh gagal — pertahankan token tersimpan terakhir untuk SW
+      }
+    },
+    [authMode, firebaseUser, institutionId]
+  );
+
+  // Simpan token autentikasi terbaru ke IndexedDB agar Service Worker tetap bisa
+  // menyinkronkan data secara otomatis di latar belakang meski tab ditutup.
+  useEffect(() => {
+    if (authMode !== 'firebase' || !firebaseUser) {
+      void clearSwSyncContext();
+      return;
+    }
+    void refreshSwSyncAuthContext(false);
+    const unsub = onIdTokenChanged(auth, (user) => {
+      if (user && user.uid === firebaseUser.uid) {
+        void refreshSwSyncAuthContext(false);
+      }
+    });
+    return () => unsub();
+  }, [authMode, firebaseUser, institutionId, refreshSwSyncAuthContext]);
+
+  const syncOfflineQueueNow = useCallback(async (): Promise<{
+    syncedCount: number;
+    remainingCount: number;
+  }> => {
+    if (authMode !== 'firebase' || !firebaseUser) {
+      return { syncedCount: 0, remainingCount: 0 };
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const current = await refreshPendingOfflineQueue();
+      return { syncedCount: 0, remainingCount: current.length };
+    }
+    if (syncInProgressRef.current) {
+      const current = await refreshPendingOfflineQueue();
+      return { syncedCount: 0, remainingCount: current.length };
+    }
+
+    const pendingAll = await listPendingMutations({ userUid: firebaseUser.uid });
+    if (pendingAll.length === 0) {
+      setPendingOfflineMutations([]);
+      return { syncedCount: 0, remainingCount: 0 };
+    }
+
+    syncInProgressRef.current = true;
+    setIsBackgroundSyncing(true);
+    setLastOfflineSyncError(null);
+
+    let syncedCount = 0;
+    let encounteredNetworkFailure = false;
+
+    const withServerTimestamps = (
+      payload: Record<string, unknown> | undefined,
+      fields: string[] | undefined
+    ): Record<string, unknown> => {
+      const out: Record<string, unknown> = { ...(payload || {}) };
+      (fields || []).forEach((field) => {
+        out[field] = serverTimestamp();
+      });
+      return out;
+    };
+
+    try {
+      for (const item of pendingAll) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          encounteredNetworkFailure = true;
+          break;
+        }
+        try {
+          const docRef = tenantDoc(db, item.institutionId, item.collectionName, item.docId);
+          if (item.operation === 'delete') {
+            await deleteDoc(docRef);
+          } else if (item.operation === 'create') {
+            await setDoc(
+              docRef,
+              withServerTimestamps(item.createPayload, item.createTimestampFields)
+            );
+          } else if (item.operation === 'update') {
+            await updateDoc(
+              docRef,
+              withServerTimestamps(item.updatePayload, item.updateTimestampFields)
+            );
+          } else {
+            const remoteSnap = await getDoc(docRef);
+            if (remoteSnap.exists() && item.updatePayload) {
+              await updateDoc(
+                docRef,
+                withServerTimestamps(item.updatePayload, item.updateTimestampFields)
+              );
+            } else {
+              await setDoc(
+                docRef,
+                withServerTimestamps(item.createPayload, item.createTimestampFields)
+              );
+            }
+          }
+          await removePendingMutation(item.id);
+          syncedCount += 1;
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : String(err);
+          if (isPermanentFirestoreRuleError(err)) {
+            await removePendingMutation(item.id);
+            setLastOfflineSyncError(
+              `Sebagian data offline (${item.label}) ditolak oleh aturan Firestore dan telah dilewati.`
+            );
+            continue;
+          }
+          await markPendingMutationAttempt(item.id, errMessage);
+          if (isLikelyOfflineError(err)) {
+            encounteredNetworkFailure = true;
+            break;
+          }
+          setLastOfflineSyncError(errMessage);
+        }
+      }
+
+      if (syncedCount > 0) {
+        setLastOfflineSyncAt(new Date().toISOString());
+      }
+      const remainingAll = await listPendingMutations({ userUid: firebaseUser.uid });
+      if (remainingAll.length > 0 && encounteredNetworkFailure) {
+        void registerBackgroundSync();
+      }
+      await refreshPendingOfflineQueue();
+      return { syncedCount, remainingCount: remainingAll.length };
+    } finally {
+      syncInProgressRef.current = false;
+      setIsBackgroundSyncing(false);
+    }
+  }, [authMode, firebaseUser, refreshPendingOfflineQueue]);
+
+  // Koordinasi real-time antara antrean IndexedDB, status koneksi browser, dan Service Worker Background Sync
+  useEffect(() => {
+    if (authMode !== 'firebase' || !firebaseUser) {
+      setPendingOfflineMutations([]);
+      return;
+    }
+
+    let cancelled = false;
+    void refreshPendingOfflineQueue().then((items) => {
+      if (!cancelled && items.length > 0) {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          void syncOfflineQueueNow();
+        } else {
+          void registerBackgroundSync();
+        }
+      }
+    });
+
+    const unsubQueue = subscribeOfflineQueueChanges(() => {
+      if (!cancelled) {
+        void refreshPendingOfflineQueue();
+      }
+    });
+
+    const handleOnline = () => {
+      void refreshSwSyncAuthContext(true);
+      void syncOfflineQueueNow();
+    };
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        (typeof navigator === 'undefined' || navigator.onLine !== false)
+      ) {
+        void listPendingMutations({ userUid: firebaseUser.uid }).then((items) => {
+          if (items.length > 0) {
+            void syncOfflineQueueNow();
+          }
+        });
+      }
+    };
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      const payload = event.data as { type?: string } | null;
+      if (payload?.type === 'SW_TRIGGER_FIRESTORE_SYNC') {
+        void syncOfflineQueueNow()
+          .then((result) => {
+            event.ports?.[0]?.postMessage(result);
+          })
+          .catch(() => {
+            event.ports?.[0]?.postMessage({ syncedCount: 0, remainingCount: 1 });
+          });
+      } else if (payload?.type === 'SW_BACKGROUND_SYNC_COMPLETED') {
+        void refreshPendingOfflineQueue();
+        setLastOfflineSyncAt(new Date().toISOString());
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const swContainer =
+      typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? navigator.serviceWorker
+        : null;
+    swContainer?.addEventListener('message', handleServiceWorkerMessage);
+
+    return () => {
+      cancelled = true;
+      unsubQueue();
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      swContainer?.removeEventListener('message', handleServiceWorkerMessage);
+    };
+  }, [
+    authMode,
+    firebaseUser,
+    refreshPendingOfflineQueue,
+    refreshSwSyncAuthContext,
+    syncOfflineQueueNow,
+  ]);
+
   const selectedProgram: 'Semua' | PaketType =
     profile?.role === 'murid' ? 'Semua' : rawSelectedProgram;
 
@@ -593,44 +1344,70 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Persist local demo state
-  const persistDemoCache = useCallback((patch: Partial<LocalCachePayload>) => {
-    try {
-      const currentRaw = localStorage.getItem(LOCAL_DATA_KEY);
-      const current: LocalCachePayload = currentRaw ? JSON.parse(currentRaw) : buildSeedState();
-      localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify({ ...current, ...patch }));
-    } catch {
-      // Ignore storage quota issues
-    }
-  }, []);
+  // Persist local demo state terisolasi per lembaga
+  const persistDemoCache = useCallback(
+    (patch: Partial<LocalCachePayload>) => {
+      try {
+        const storageKey = getTenantStorageKey(LOCAL_DATA_KEY, institutionId);
+        const currentRaw = localStorage.getItem(storageKey);
+        const current: LocalCachePayload = currentRaw
+          ? JSON.parse(currentRaw)
+          : buildSeedState('demo_admin_01', institutionId);
+        localStorage.setItem(storageKey, JSON.stringify({ ...current, ...patch }));
+      } catch {
+        // Ignore storage quota issues
+      }
+    },
+    [institutionId]
+  );
 
-  // Auto-seed Firestore when an Admin signs in via Firebase for the first time
-  const seedFirestoreIfEmpty = useCallback(async (uid: string, authorName: string) => {
-    if (seededRef.current) return;
-    seededRef.current = true;
-    try {
-      const seedIfMissing = async (
-        colName: string,
-        docId: string,
-        payload: Record<string, unknown>
-      ) => {
-        const ref = doc(db, colName, docId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) {
-          await setDoc(ref, payload);
-        }
-      };
+  // Auto-seed Firestore when an Admin signs in via Firebase for the first time (per lembaga)
+  const seedFirestoreIfEmpty = useCallback(
+    async (uid: string, authorName: string) => {
+      if (seededRef.current) return;
+      seededRef.current = true;
+      const seedData = buildSeedState(uid, institutionId);
+      const seedSchoolSettings = seedData.schoolSettings;
+      const seedClasses = seedData.classes;
+      const seedTeachers = seedData.teachers;
+      const seedSubjects = seedData.subjects;
+      const seedStudents = seedData.students;
+      const seedAssignments = seedData.assignments;
+      const seedAnnouncements = seedData.announcements;
+      const seedTeachingDocs = seedData.teachingDocuments || [];
+      const seedQuestionBank = seedData.questionBank || [];
+      const seedExams = seedData.exams || [];
+      const seedAttendanceSessions = seedData.attendanceSessions || [];
+      const seedTasks = seedData.tasks || [];
+      const seedTaskSubmissions = seedData.taskSubmissions || [];
+      const seedGradeWeights = seedData.gradeWeights || [];
+      const seedGradeRecords = seedData.gradeRecords || [];
+      const seedOnlineClasses = seedData.onlineClasses || [];
+      const seedOnlineComments = seedData.onlineClassComments || [];
+
+      try {
+        const seedIfMissing = async (
+          colName: string,
+          docId: string,
+          payload: Record<string, unknown>
+        ) => {
+          const ref = tDoc(colName, docId);
+          const snap = await getDoc(ref);
+          if (!snap.exists()) {
+            await setDoc(ref, payload);
+          }
+        };
 
       const ensureOnlineClassesSeeded = async () => {
         if (seededOnlineClassesRef.current) return;
         seededOnlineClassesRef.current = true;
         try {
-          const existingCheck = await getDocs(query(collection(db, 'online_classes'), limit(1)));
+          const existingCheck = await getDocs(query(tCol('online_classes'), limit(1)));
           if (!existingCheck.empty) return;
 
           const [classesSnap, subjectsSnap] = await Promise.all([
-            getDocs(query(collection(db, 'classes'), where('status', 'in', ['Aktif', 'Arsip']))),
-            getDocs(query(collection(db, 'subjects'), where('status', 'in', ['Aktif', 'Arsip']))),
+            getDocs(query(tCol('classes'), where('status', 'in', ['Aktif', 'Arsip']))),
+            getDocs(query(tCol('subjects'), where('status', 'in', ['Aktif', 'Arsip']))),
           ]);
           const existingClasses = classesSnap.docs.map((d) => ({
             id: d.id,
@@ -644,7 +1421,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }));
 
           const seededIds = new Set<string>();
-          for (const oc of SEED_ONLINE_CLASSES) {
+          for (const oc of seedOnlineClasses) {
             const matchedClass =
               existingClasses.find((c) => c.id === oc.classId) ||
               existingClasses.find((c) => c.paket === oc.paket) ||
@@ -688,7 +1465,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             seededIds.add(oc.id);
           }
 
-          for (const cmt of SEED_ONLINE_CLASS_COMMENTS) {
+          for (const cmt of seedOnlineComments) {
             if (!seededIds.has(cmt.sessionId)) continue;
             await seedIfMissing('online_class_comments', cmt.id, {
               sessionId: cmt.sessionId,
@@ -710,7 +1487,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const ensureKurikulumMerdekaSeeded = async () => {
         try {
           const existingSnap = await getDocs(
-            query(collection(db, 'subjects'), where('status', 'in', ['Aktif', 'Arsip']))
+            query(tCol('subjects'), where('status', 'in', ['Aktif', 'Arsip']))
           );
           const existingById = new Set(existingSnap.docs.map((d) => d.id));
           const existingByCode = new Set(
@@ -749,49 +1526,580 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       };
 
-      const settingsSnap = await getDoc(doc(db, 'school_settings', 'main'));
+      const ensureAsatExamsSeeded = async () => {
+        try {
+          const asatSeeds = seedExams.filter((ex) => ex.examType === 'ASAT');
+          if (asatSeeds.length === 0) return;
+          const existingAsat = await getDocs(
+            query(tCol('exams'), where('examType', '==', 'ASAT'), limit(1))
+          );
+          if (!existingAsat.empty) return;
+
+          for (const ex of asatSeeds) {
+            await seedIfMissing('exams', ex.id, {
+              title: ex.title,
+              examType: ex.examType,
+              paket: ex.paket,
+              kelas: ex.kelas,
+              mapel: ex.mapel,
+              materi: ex.materi,
+              academicYear: ex.academicYear,
+              semester: ex.semester,
+              durationMinutes: ex.durationMinutes,
+              hasPaketB: ex.hasPaketB,
+              isOnlinePublished: ex.isOnlinePublished,
+              payloadJson: JSON.stringify({
+                questions: ex.questions,
+                paketBOrder: ex.paketBOrder || [],
+                paketBOptionMaps: ex.paketBOptionMaps || {},
+                paketCOrder: ex.paketCOrder || [],
+                paketCOptionMaps: ex.paketCOptionMaps || {},
+                targetClassIds: ex.targetClassIds || [],
+                targetClassNames: ex.targetClassNames || (ex.kelas ? [ex.kelas] : []),
+                distributionScope: ex.distributionScope || 'rombel',
+                sentOnlineAt: ex.sentOnlineAt || ex.createdAt,
+              }),
+              authorName: ex.authorName,
+              ownerUid: uid,
+              accessUids: [uid],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          console.warn('Lewati auto-seed paket soal ASAT awal:', err);
+        }
+      };
+
+      const ensureMissingAcademicDataRestored = async (): Promise<string[]> => {
+        const restoredCollections: string[] = [];
+        try {
+          const checkEmpty = async (colName: string) => {
+            const snap = await getDocs(query(tCol(colName), limit(1)));
+            return snap.empty;
+          };
+
+          if (await checkEmpty('classes')) {
+            await Promise.all(
+              seedClasses.map((c) =>
+                seedIfMissing('classes', c.id, {
+                  name: c.name,
+                  paket: c.paket,
+                  gradeLevel: c.gradeLevel,
+                  homeroomTeacherId: c.homeroomTeacherId || '',
+                  homeroomTeacherName: c.homeroomTeacherName,
+                  academicYear: c.academicYear,
+                  capacity: c.capacity,
+                  studentCount: c.studentCount,
+                  status: c.status,
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('rombel');
+          }
+
+          if (await checkEmpty('teachers')) {
+            await Promise.all(
+              seedTeachers.map((t) =>
+                seedIfMissing('teachers', t.id, {
+                  nip: t.nip,
+                  fullName: t.fullName,
+                  gender: t.gender,
+                  email: t.email || '',
+                  phone: t.phone || '',
+                  specialization: t.specialization,
+                  education: t.education || '',
+                  status: t.status,
+                  ownerUid: t.ownerUid,
+                  accessUids: Array.from(new Set([uid, t.ownerUid])),
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('tutor');
+          }
+
+          if (await checkEmpty('subjects')) {
+            await Promise.all(
+              seedSubjects.map((s) =>
+                seedIfMissing('subjects', s.id, {
+                  code: s.code,
+                  name: s.name,
+                  paket: s.paket,
+                  category: s.category,
+                  hoursPerWeek: s.hoursPerWeek,
+                  kkm: s.kkm,
+                  status: s.status,
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('mata pelajaran');
+          }
+
+          if (await checkEmpty('students')) {
+            await Promise.all(
+              seedStudents.map((st) =>
+                seedIfMissing('students', st.id, {
+                  nis: st.nis,
+                  nisn: st.nisn || '',
+                  fullName: st.fullName,
+                  gender: st.gender,
+                  paket: st.paket,
+                  classId: st.classId,
+                  className: st.className,
+                  email: st.email || '',
+                  phone: st.phone || '',
+                  address: st.address || '',
+                  guardianName: st.guardianName || '',
+                  status: st.status,
+                  ownerUid: st.ownerUid,
+                  accessUids: [uid],
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('warga belajar');
+          }
+
+          if (await checkEmpty('assignments')) {
+            await Promise.all(
+              seedAssignments.map((asg) => {
+                const classStudentUids = seedStudents
+                  .filter((st) => st.classId === asg.classId)
+                  .map((st) => st.ownerUid)
+                  .filter(Boolean);
+                const asgAccessUids = Array.from(
+                  new Set([uid, asg.teacherUid, ...classStudentUids])
+                ).slice(0, 30);
+                return seedIfMissing('assignments', asg.id, {
+                  teacherId: asg.teacherId,
+                  teacherName: asg.teacherName,
+                  teacherUid: asg.teacherUid,
+                  subjectId: asg.subjectId,
+                  subjectName: asg.subjectName,
+                  classId: asg.classId,
+                  className: asg.className,
+                  paket: asg.paket,
+                  academicYear: asg.academicYear,
+                  semester: asg.semester,
+                  scheduleDay: asg.scheduleDay,
+                  scheduleTime: asg.scheduleTime,
+                  status: asg.status,
+                  accessUids: asgAccessUids,
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              })
+            );
+            restoredCollections.push('penugasan & jadwal');
+          }
+
+          if (await checkEmpty('announcements')) {
+            await Promise.all(
+              seedAnnouncements.map((a) =>
+                seedIfMissing('announcements', a.id, {
+                  title: a.title,
+                  content: a.content,
+                  category: a.category,
+                  targetRole: a.targetRole,
+                  authorName: a.authorName || authorName,
+                  authorId: uid,
+                  isPinned: a.isPinned,
+                  publishedAt: serverTimestamp(),
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('pengumuman');
+          }
+
+          if (await checkEmpty('teaching_documents')) {
+            await Promise.all(
+              seedTeachingDocs.map((td) =>
+                seedIfMissing('teaching_documents', td.id, {
+                  docType: td.docType,
+                  title: td.title,
+                  paket: td.paket,
+                  fase: td.fase,
+                  kelas: td.kelas,
+                  mapel: td.mapel,
+                  materi: td.materi,
+                  jumlahPertemuan: td.jumlahPertemuan,
+                  alokasiWaktu: td.alokasiWaktu,
+                  academicYear: td.academicYear,
+                  semester: td.semester,
+                  contentHtml: td.contentHtml,
+                  authorName: td.authorName,
+                  ownerUid: uid,
+                  accessUids: [uid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('perangkat ajar');
+          }
+
+          if (await checkEmpty('question_bank')) {
+            await Promise.all(
+              seedQuestionBank.map((qb) =>
+                seedIfMissing('question_bank', qb.id, {
+                  mapel: qb.mapel,
+                  paket: qb.paket,
+                  materi: qb.materi,
+                  questionType: qb.questionType,
+                  cognitiveLevel: qb.cognitiveLevel,
+                  questionJson: JSON.stringify(qb.question),
+                  visibility: qb.visibility,
+                  authorName: qb.authorName,
+                  ownerUid: uid,
+                  accessUids: [uid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('bank soal');
+          }
+
+          if (await checkEmpty('exams')) {
+            await Promise.all(
+              seedExams.map((ex) =>
+                seedIfMissing('exams', ex.id, {
+                  title: ex.title,
+                  examType: ex.examType,
+                  paket: ex.paket,
+                  kelas: ex.kelas,
+                  mapel: ex.mapel,
+                  materi: ex.materi,
+                  academicYear: ex.academicYear,
+                  semester: ex.semester,
+                  durationMinutes: ex.durationMinutes,
+                  hasPaketB: ex.hasPaketB,
+                  isOnlinePublished: ex.isOnlinePublished,
+                  payloadJson: JSON.stringify({
+                    questions: ex.questions,
+                    paketBOrder: ex.paketBOrder || [],
+                    paketBOptionMaps: ex.paketBOptionMaps || {},
+                    paketCOrder: ex.paketCOrder || [],
+                    paketCOptionMaps: ex.paketCOptionMaps || {},
+                    targetClassIds: ex.targetClassIds || [],
+                    targetClassNames: ex.targetClassNames || (ex.kelas ? [ex.kelas] : []),
+                    distributionScope: ex.distributionScope || 'rombel',
+                    sentOnlineAt: ex.sentOnlineAt || ex.createdAt,
+                  }),
+                  authorName: ex.authorName,
+                  ownerUid: uid,
+                  accessUids: [uid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('paket ujian');
+          }
+
+          if (await checkEmpty('attendance_sessions')) {
+            await Promise.all(
+              seedAttendanceSessions.map((att) =>
+                seedIfMissing('attendance_sessions', att.id, {
+                  date: att.date,
+                  monthKey: att.monthKey,
+                  academicYear: att.academicYear,
+                  semester: att.semester,
+                  paket: att.paket,
+                  classId: att.classId,
+                  className: att.className,
+                  subjectId: att.subjectId,
+                  subjectName: att.subjectName,
+                  teacherId: att.teacherId,
+                  teacherName: att.teacherName,
+                  recordsJson: JSON.stringify(att.records),
+                  summaryHadir: att.summaryHadir,
+                  summaryIzin: att.summaryIzin,
+                  summarySakit: att.summarySakit,
+                  summaryAlpa: att.summaryAlpa,
+                  studentUids: att.studentUids,
+                  ownerUid: uid,
+                  accessUids: [uid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('presensi');
+          }
+
+          if (await checkEmpty('tasks')) {
+            await Promise.all(
+              seedTasks.map((t) =>
+                seedIfMissing('tasks', t.id, {
+                  title: t.title,
+                  description: t.description,
+                  paket: t.paket,
+                  classId: t.classId,
+                  className: t.className,
+                  subjectId: t.subjectId,
+                  subjectName: t.subjectName,
+                  teacherId: t.teacherId,
+                  teacherName: t.teacherName,
+                  teacherUid: t.teacherUid,
+                  dueAt: t.dueAt,
+                  maxScore: t.maxScore,
+                  attachmentsJson: JSON.stringify(t.attachments || []),
+                  targetStudentUids: t.targetStudentUids,
+                  ownerUid: uid,
+                  accessUids: [uid, t.teacherUid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('tugas');
+          }
+
+          if (await checkEmpty('task_submissions')) {
+            await Promise.all(
+              seedTaskSubmissions.map((ts) =>
+                seedIfMissing('task_submissions', ts.id, {
+                  taskId: ts.taskId,
+                  taskTitle: ts.taskTitle,
+                  classId: ts.classId,
+                  className: ts.className,
+                  subjectId: ts.subjectId,
+                  subjectName: ts.subjectName,
+                  studentId: ts.studentId,
+                  studentUid: ts.studentUid,
+                  studentName: ts.studentName,
+                  studentNis: ts.studentNis,
+                  answerText: ts.answerText,
+                  attachmentsJson: JSON.stringify(ts.attachments || []),
+                  status: ts.status,
+                  isLate: ts.isLate,
+                  score: ts.score,
+                  feedback: ts.feedback,
+                  gradedBy: ts.gradedBy,
+                  gradedAt: ts.gradedAt,
+                  accessUids: [uid],
+                  submittedAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('jawaban tugas');
+          }
+
+          if (await checkEmpty('grade_weights')) {
+            await Promise.all(
+              seedGradeWeights.map((gw) =>
+                seedIfMissing('grade_weights', gw.id, {
+                  classId: gw.classId,
+                  subjectId: gw.subjectId,
+                  tugas: gw.tugas,
+                  uh: gw.uh,
+                  asts: gw.asts,
+                  asat: gw.asat,
+                  praktik: gw.praktik,
+                  sikap: gw.sikap,
+                  ownerUid: uid,
+                  accessUids: [uid, gw.ownerUid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('bobot nilai');
+          }
+
+          if (await checkEmpty('grade_records')) {
+            await Promise.all(
+              seedGradeRecords.map((gr) =>
+                seedIfMissing('grade_records', gr.id, {
+                  studentId: gr.studentId,
+                  studentUid: gr.studentUid,
+                  studentName: gr.studentName,
+                  studentNis: gr.studentNis,
+                  classId: gr.classId,
+                  className: gr.className,
+                  paket: gr.paket,
+                  subjectId: gr.subjectId,
+                  subjectName: gr.subjectName,
+                  kkm: gr.kkm,
+                  teacherId: gr.teacherId,
+                  teacherName: gr.teacherName,
+                  academicYear: gr.academicYear,
+                  semester: gr.semester,
+                  tugas: gr.tugas,
+                  uh: gr.uh,
+                  asts: gr.asts,
+                  asat: gr.asat,
+                  praktik: gr.praktik,
+                  sikap: gr.sikap,
+                  finalScore: gr.finalScore,
+                  predicate: gr.predicate,
+                  isPassed: gr.isPassed,
+                  achievementDescription: gr.achievementDescription,
+                  homeroomNote: gr.homeroomNote,
+                  ownerUid: uid,
+                  accessUids: [uid, gr.ownerUid],
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                })
+              )
+            );
+            restoredCollections.push('nilai rapor');
+          }
+        } catch (err) {
+          console.warn('Lewati pemulihan koleksi akademik yang kosong:', err);
+        }
+        return restoredCollections;
+      };
+
+      const ensureAllSeedExamsAndDraftsSeeded = async (): Promise<{
+        restoredDrafts: number;
+        restoredPublished: number;
+      }> => {
+        let restoredDrafts = 0;
+        let restoredPublished = 0;
+        try {
+          const [usersSnap, teachersSnap] = await Promise.all([
+            getDocs(tCol('users')).catch(() => null),
+            getDocs(tCol('teachers')).catch(() => null),
+          ]);
+          const norm = (v?: unknown) => String(v || '').trim().toLowerCase();
+          const teacherUidByName = new Map<string, string>();
+          teachersSnap?.docs.forEach((d) => {
+            const td = d.data();
+            if (td.fullName && td.ownerUid) {
+              teacherUidByName.set(norm(td.fullName), String(td.ownerUid));
+            }
+          });
+          usersSnap?.docs.forEach((d) => {
+            const ud = d.data();
+            if (ud.role === 'guru' && ud.name) {
+              teacherUidByName.set(norm(ud.name), String(ud.uid || d.id));
+            }
+          });
+
+          for (const ex of seedExams) {
+            const ref = tDoc('exams', ex.id);
+            const snap = await getDoc(ref);
+            if (snap.exists()) continue;
+
+            const authorNorm = norm(ex.authorName);
+            const matchedTeacherUid =
+              teacherUidByName.get(authorNorm) ||
+              Array.from(teacherUidByName.entries()).find(
+                ([name]) => name && (authorNorm.includes(name) || name.includes(authorNorm))
+              )?.[1];
+            const accessList = Array.from(
+              new Set([uid, matchedTeacherUid, ex.ownerUid].filter(Boolean) as string[])
+            ).slice(0, 30);
+
+            await setDoc(ref, {
+              title: ex.title,
+              examType: ex.examType,
+              paket: ex.paket,
+              kelas: ex.kelas,
+              mapel: ex.mapel,
+              materi: ex.materi,
+              academicYear: ex.academicYear,
+              semester: ex.semester,
+              durationMinutes: ex.durationMinutes,
+              hasPaketB: ex.hasPaketB,
+              isOnlinePublished: ex.isOnlinePublished,
+              payloadJson: JSON.stringify({
+                questions: ex.questions,
+                paketBOrder: ex.paketBOrder || [],
+                paketBOptionMaps: ex.paketBOptionMaps || {},
+                paketCOrder: ex.paketCOrder || [],
+                paketCOptionMaps: ex.paketCOptionMaps || {},
+                targetClassIds: ex.targetClassIds || [],
+                targetClassNames: ex.targetClassNames || (ex.kelas ? [ex.kelas] : []),
+                distributionScope: ex.distributionScope || 'rombel',
+                sentOnlineAt: ex.isOnlinePublished ? ex.sentOnlineAt || ex.createdAt : '',
+                scheduledNote: ex.scheduledNote || '',
+              }),
+              authorName: ex.authorName,
+              ownerUid: uid,
+              accessUids: accessList,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+
+            if (ex.isOnlinePublished) restoredPublished++;
+            else restoredDrafts++;
+          }
+        } catch (err) {
+          console.warn('Lewati auto-seed draft & paket ujian guru:', err);
+        }
+        return { restoredDrafts, restoredPublished };
+      };
+
+      const settingsSnap = await getDoc(tDoc('school_settings', 'main'));
       if (settingsSnap.exists()) {
+        if (institutionId === 'annur_karisma') {
+          await ensureMissingAcademicDataRestored();
+          await ensureAllSeedExamsAndDraftsSeeded();
+          await repairAllAccountLoginsAndLinks({
+            adminUid: uid,
+            institutionId,
+          }).catch((err) => console.warn('Lewati perbaikan otomatis lookup akun:', err));
+        }
         await ensureOnlineClassesSeeded();
         await ensureKurikulumMerdekaSeeded();
+        await ensureAsatExamsSeeded();
         return;
       }
 
       // Step 1: Independent collections (settings, branding, classes, teachers, subjects, announcements)
       await Promise.all([
-        setDoc(doc(db, 'school_settings', 'main'), {
-          schoolName: DEFAULT_SCHOOL_SETTINGS.schoolName,
-          npsn: DEFAULT_SCHOOL_SETTINGS.npsn,
-          address: DEFAULT_SCHOOL_SETTINGS.address,
-          phone: DEFAULT_SCHOOL_SETTINGS.phone || '',
-          email: DEFAULT_SCHOOL_SETTINGS.email || '',
-          website: DEFAULT_SCHOOL_SETTINGS.website || '',
-          slogan: DEFAULT_SCHOOL_SETTINGS.slogan || '',
-          headmasterName: DEFAULT_SCHOOL_SETTINGS.headmasterName,
-          headmasterNip: DEFAULT_SCHOOL_SETTINGS.headmasterNip || '',
-          academicYear: DEFAULT_SCHOOL_SETTINGS.academicYear,
-          semester: DEFAULT_SCHOOL_SETTINGS.semester,
-          logoUrl: DEFAULT_SCHOOL_SETTINGS.logoUrl || '',
-          letterheadUrl: DEFAULT_SCHOOL_SETTINGS.letterheadUrl || '',
-          headmasterSignatureUrl: DEFAULT_SCHOOL_SETTINGS.headmasterSignatureUrl || '',
-          teacherSignatureUrl: DEFAULT_SCHOOL_SETTINGS.teacherSignatureUrl || '',
-          stampUrl: DEFAULT_SCHOOL_SETTINGS.stampUrl || '',
+        setDoc(tDoc('school_settings', 'main'), {
+          schoolName: seedSchoolSettings.schoolName,
+          npsn: seedSchoolSettings.npsn,
+          address: seedSchoolSettings.address,
+          phone: seedSchoolSettings.phone || '',
+          email: seedSchoolSettings.email || '',
+          website: seedSchoolSettings.website || '',
+          slogan: seedSchoolSettings.slogan || '',
+          headmasterName: seedSchoolSettings.headmasterName,
+          headmasterNip: seedSchoolSettings.headmasterNip || '',
+          academicYear: seedSchoolSettings.academicYear,
+          semester: seedSchoolSettings.semester,
+          logoUrl: seedSchoolSettings.logoUrl || '',
+          letterheadUrl: seedSchoolSettings.letterheadUrl || '',
+          headmasterSignatureUrl: seedSchoolSettings.headmasterSignatureUrl || '',
+          teacherSignatureUrl: seedSchoolSettings.teacherSignatureUrl || '',
+          stampUrl: seedSchoolSettings.stampUrl || '',
           updatedBy: uid,
           updatedAt: serverTimestamp(),
         }),
-        setDoc(doc(db, 'school_branding', 'main'), {
-          schoolName: DEFAULT_SCHOOL_SETTINGS.schoolName,
-          npsn: DEFAULT_SCHOOL_SETTINGS.npsn,
-          address: DEFAULT_SCHOOL_SETTINGS.address,
-          slogan: DEFAULT_SCHOOL_SETTINGS.slogan || '',
-          academicYear: DEFAULT_SCHOOL_SETTINGS.academicYear,
-          semester: DEFAULT_SCHOOL_SETTINGS.semester,
-          logoUrl: DEFAULT_SCHOOL_SETTINGS.logoUrl || '',
+        setDoc(tDoc('school_branding', 'main'), {
+          schoolName: seedSchoolSettings.schoolName,
+          npsn: seedSchoolSettings.npsn,
+          address: seedSchoolSettings.address,
+          slogan: seedSchoolSettings.slogan || '',
+          academicYear: seedSchoolSettings.academicYear,
+          semester: seedSchoolSettings.semester,
+          logoUrl: seedSchoolSettings.logoUrl || '',
           updatedAt: serverTimestamp(),
         }),
       ]);
 
       await Promise.all([
-        ...SEED_CLASSES.map((c) =>
+        ...seedClasses.map((c) =>
           seedIfMissing('classes', c.id, {
             name: c.name,
             paket: c.paket,
@@ -807,7 +2115,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_TEACHERS.map((t) =>
+        ...seedTeachers.map((t) =>
           seedIfMissing('teachers', t.id, {
             nip: t.nip,
             fullName: t.fullName,
@@ -824,7 +2132,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_SUBJECTS.map((s) =>
+        ...seedSubjects.map((s) =>
           seedIfMissing('subjects', s.id, {
             code: s.code,
             name: s.name,
@@ -838,7 +2146,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_ANNOUNCEMENTS.map((a) =>
+        ...seedAnnouncements.map((a) =>
           seedIfMissing('announcements', a.id, {
             title: a.title,
             content: a.content,
@@ -852,7 +2160,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_TEACHING_DOCUMENTS.map((td) =>
+        ...seedTeachingDocs.map((td) =>
           seedIfMissing('teaching_documents', td.id, {
             docType: td.docType,
             title: td.title,
@@ -873,7 +2181,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_QUESTION_BANK.map((qb) =>
+        ...seedQuestionBank.map((qb) =>
           seedIfMissing('question_bank', qb.id, {
             mapel: qb.mapel,
             paket: qb.paket,
@@ -889,7 +2197,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_EXAMS.map((ex) =>
+        ...seedExams.map((ex) =>
           seedIfMissing('exams', ex.id, {
             title: ex.title,
             examType: ex.examType,
@@ -908,6 +2216,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               paketBOptionMaps: ex.paketBOptionMaps || {},
               paketCOrder: ex.paketCOrder || [],
               paketCOptionMaps: ex.paketCOptionMaps || {},
+              targetClassIds: ex.targetClassIds || [],
+              targetClassNames: ex.targetClassNames || (ex.kelas ? [ex.kelas] : []),
+              distributionScope: ex.distributionScope || 'rombel',
+              sentOnlineAt: ex.sentOnlineAt || ex.createdAt,
             }),
             authorName: ex.authorName,
             ownerUid: uid,
@@ -920,7 +2232,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Step 2: Dependent collections (students -> classes, assignments -> teachers/subjects/classes)
       await Promise.all([
-        ...SEED_STUDENTS.map((st) =>
+        ...seedStudents.map((st) =>
           seedIfMissing('students', st.id, {
             nis: st.nis,
             nisn: st.nisn || '',
@@ -941,11 +2253,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_ASSIGNMENTS.map((asg) => {
-          const classStudentUids = SEED_STUDENTS.filter((st) => st.classId === asg.classId)
+        ...seedAssignments.map((asg) => {
+          const classStudentUids = seedStudents
+            .filter((st) => st.classId === asg.classId)
             .map((st) => st.ownerUid)
             .filter(Boolean);
-          const asgAccessUids = Array.from(new Set([uid, asg.teacherUid, ...classStudentUids])).slice(0, 30);
+          const asgAccessUids = Array.from(
+            new Set([uid, asg.teacherUid, ...classStudentUids])
+          ).slice(0, 30);
           return seedIfMissing('assignments', asg.id, {
             teacherId: asg.teacherId,
             teacherName: asg.teacherName,
@@ -966,7 +2281,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           });
         }),
-        ...SEED_ATTENDANCE_SESSIONS.map((att) =>
+        ...seedAttendanceSessions.map((att) =>
           seedIfMissing('attendance_sessions', att.id, {
             date: att.date,
             monthKey: att.monthKey,
@@ -991,7 +2306,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_TASKS.map((t) =>
+        ...seedTasks.map((t) =>
           seedIfMissing('tasks', t.id, {
             title: t.title,
             description: t.description,
@@ -1017,7 +2332,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Step 3: Dependent submissions referencing tasks & grade records
       await Promise.all([
-        ...SEED_TASK_SUBMISSIONS.map((ts) =>
+        ...seedTaskSubmissions.map((ts) =>
           seedIfMissing('task_submissions', ts.id, {
             taskId: ts.taskId,
             taskTitle: ts.taskTitle,
@@ -1042,7 +2357,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_GRADE_WEIGHTS.map((gw) =>
+        ...seedGradeWeights.map((gw) =>
           seedIfMissing('grade_weights', gw.id, {
             classId: gw.classId,
             subjectId: gw.subjectId,
@@ -1058,7 +2373,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: serverTimestamp(),
           })
         ),
-        ...SEED_GRADE_RECORDS.map((gr) =>
+        ...seedGradeRecords.map((gr) =>
           seedIfMissing('grade_records', gr.id, {
             studentId: gr.studentId,
             studentUid: gr.studentUid,
@@ -1097,11 +2412,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (error) {
       console.error('Gagal melakukan inisialisasi data awal Firestore:', error);
     }
-  }, []);
+  }, [institutionId, tCol, tDoc]);
 
   // Load data for active Firebase session
   useEffect(() => {
-    if (!authMode || !firebaseUser || profile?.status !== 'Aktif') {
+    if (
+      !authMode ||
+      !firebaseUser ||
+      profile?.status !== 'Aktif' ||
+      (profile.institutionId && profile.institutionId !== institutionId)
+    ) {
       setAccounts([]);
       setLoading(false);
       return;
@@ -1120,97 +2440,158 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // agar nama Kepala PKBM, NIP, kop surat, logo, dan TTD pada seluruh surat & cetak selalu identik dengan Admin Master
     unsubscribers.push(
       onSnapshot(
-        doc(db, 'school_settings', 'main'),
+        tDoc('school_settings', 'main'),
         (snap) => {
           if (snap.exists()) {
             const d = snap.data();
+            const rawSchoolName = typeof d.schoolName === 'string' ? d.schoolName.trim() : '';
+            const isDemoSchoolName =
+              institutionId === 'annur_karisma' && isDemoPlaceholderSchoolName(rawSchoolName);
+            const resolvedSchoolName =
+              isDemoSchoolName || !rawSchoolName
+                ? defaultSchoolSettingsForInst.schoolName
+                : rawSchoolName;
+
             const rawAddress = typeof d.address === 'string' ? d.address : '';
-            const isLegacyBandungAddress = /bandung/i.test(rawAddress);
-            const resolvedAddress = isLegacyBandungAddress
-              ? DEFAULT_SCHOOL_SETTINGS.address
-              : rawAddress || DEFAULT_SCHOOL_SETTINGS.address;
+            const isLegacyBandungAddress =
+              institutionId === 'annur_karisma' && /bandung/i.test(rawAddress);
+            const isDemoAddress =
+              institutionId === 'annur_karisma' && isDemoPlaceholderAddress(rawAddress);
+            const resolvedAddress =
+              isLegacyBandungAddress || isDemoAddress
+                ? defaultSchoolSettingsForInst.address
+                : rawAddress || defaultSchoolSettingsForInst.address;
+
+            const rawEmail = typeof d.email === 'string' ? d.email : '';
+            const isDemoEmail =
+              institutionId === 'annur_karisma' && isDemoPlaceholderContact(rawEmail);
+            const resolvedEmail = isDemoEmail ? defaultSchoolSettingsForInst.email || '' : rawEmail;
+
+            const rawWebsite = typeof d.website === 'string' ? d.website : '';
+            const isDemoWebsite =
+              institutionId === 'annur_karisma' && isDemoPlaceholderContact(rawWebsite);
+            const resolvedWebsite = isDemoWebsite
+              ? defaultSchoolSettingsForInst.website || ''
+              : rawWebsite;
+
+            const rawHeadmaster = typeof d.headmasterName === 'string' ? d.headmasterName : '';
+            const isDemoHeadmaster =
+              institutionId === 'annur_karisma' && /\bdemo\b|\bcontoh\b/i.test(rawHeadmaster);
+            const resolvedHeadmaster =
+              isDemoHeadmaster || !rawHeadmaster
+                ? defaultSchoolSettingsForInst.headmasterName
+                : rawHeadmaster;
 
             const rawLogo = typeof d.logoUrl === 'string' ? d.logoUrl : '';
-            const hasLegacyDummyLogo = isLegacyDummyLogo(rawLogo);
-            const resolvedLogo = resolveSchoolLogo(rawLogo);
+            const hasLegacyDummyLogo =
+              isLegacyDummyLogo(rawLogo) ||
+              (institutionId === 'an_naila' && rawLogo === DEFAULT_PKBM_LOGO);
+            const resolvedLogo = resolveSchoolLogo(rawLogo, institutionId);
 
             const resolved: SchoolSettings = {
-              schoolName: d.schoolName || DEFAULT_SCHOOL_SETTINGS.schoolName,
-              npsn: d.npsn || DEFAULT_SCHOOL_SETTINGS.npsn,
+              schoolName: resolvedSchoolName,
+              npsn: d.npsn || defaultSchoolSettingsForInst.npsn,
               address: resolvedAddress,
               phone: typeof d.phone === 'string' ? d.phone : '',
-              email: typeof d.email === 'string' ? d.email : '',
-              website: typeof d.website === 'string' ? d.website : '',
+              email: resolvedEmail,
+              website: resolvedWebsite,
               slogan: typeof d.slogan === 'string' ? d.slogan : '',
-              headmasterName: d.headmasterName || DEFAULT_SCHOOL_SETTINGS.headmasterName,
+              headmasterName: resolvedHeadmaster,
               headmasterNip: typeof d.headmasterNip === 'string' ? d.headmasterNip : '',
-              academicYear: d.academicYear || DEFAULT_SCHOOL_SETTINGS.academicYear,
+              academicYear: d.academicYear || defaultSchoolSettingsForInst.academicYear,
               semester: d.semester || 'Ganjil',
               logoUrl: resolvedLogo,
               letterheadUrl: typeof d.letterheadUrl === 'string' ? d.letterheadUrl : '',
               headmasterSignatureUrl:
                 typeof d.headmasterSignatureUrl === 'string'
                   ? d.headmasterSignatureUrl
-                  : DEFAULT_SCHOOL_SETTINGS.headmasterSignatureUrl,
+                  : defaultSchoolSettingsForInst.headmasterSignatureUrl,
               teacherSignatureUrl:
                 typeof d.teacherSignatureUrl === 'string' &&
                 d.teacherSignatureUrl !== DEFAULT_TEACHER_SIG_SVG
                   ? d.teacherSignatureUrl
                   : '',
               stampUrl:
-                typeof d.stampUrl === 'string' && d.stampUrl !== DEFAULT_STAMP_SVG
+                typeof d.stampUrl === 'string' &&
+                d.stampUrl !== defaultStampForInst &&
+                d.stampUrl !== DEFAULT_STAMP_SVG
                   ? d.stampUrl
                   : '',
             };
 
             setSchoolSettings(resolved);
-            applyBrandingSideEffects(resolved);
+            applyBrandingSideEffects(resolved, institutionId);
 
-            // Hanya Admin Master yang melakukan sinkronisasi tulis otomatis ke school_settings / school_branding
             if (isBootstrappedAdmin) {
-              if (isLegacyBandungAddress || hasLegacyDummyLogo) {
-                updateDoc(doc(db, 'school_settings', 'main'), {
+              if (
+                isDemoSchoolName ||
+                isDemoAddress ||
+                isDemoEmail ||
+                isDemoWebsite ||
+                isDemoHeadmaster ||
+                isLegacyBandungAddress ||
+                hasLegacyDummyLogo
+              ) {
+                updateDoc(tDoc('school_settings', 'main'), {
+                  schoolName: resolved.schoolName,
                   address: resolvedAddress,
+                  email: resolvedEmail,
+                  website: resolvedWebsite,
+                  headmasterName: resolvedHeadmaster,
                   logoUrl: resolvedLogo,
                   updatedBy: firebaseUser.uid,
                   updatedAt: serverTimestamp(),
                 }).catch(() => {});
               }
-              setDoc(doc(db, 'school_branding', 'main'), {
+              setDoc(tDoc('school_branding', 'main'), {
                 schoolName: resolved.schoolName.slice(0, 150),
                 npsn: resolved.npsn.slice(0, 24),
                 address: resolved.address.slice(0, 300),
                 slogan: (resolved.slogan || '').slice(0, 200),
                 academicYear: resolved.academicYear.slice(0, 20),
                 semester: resolved.semester,
-                logoUrl: resolved.logoUrl || DEFAULT_PKBM_LOGO,
+                logoUrl: resolved.logoUrl || getDefaultInstitutionLogo(institutionId),
                 updatedAt: serverTimestamp(),
               }).catch(() => {});
             }
           } else {
-            // Fallback ke school_branding/main hanya bila school_settings/main belum diinisialisasi
-            getDoc(doc(db, 'school_branding', 'main'))
+            getDoc(tDoc('school_branding', 'main'))
               .then((brandSnap) => {
                 if (brandSnap.exists()) {
                   const bd = brandSnap.data();
+                  const safeBrandName =
+                    typeof bd.schoolName === 'string' &&
+                    bd.schoolName.trim() &&
+                    !(institutionId === 'annur_karisma' && isDemoPlaceholderSchoolName(bd.schoolName))
+                      ? bd.schoolName.trim()
+                      : defaultSchoolSettingsForInst.schoolName;
+                  const safeBrandAddress =
+                    typeof bd.address === 'string' &&
+                    bd.address.trim() &&
+                    !(institutionId === 'annur_karisma' && isDemoPlaceholderAddress(bd.address))
+                      ? bd.address.trim()
+                      : defaultSchoolSettingsForInst.address;
                   const fallbackResolved: SchoolSettings = {
-                    ...DEFAULT_SCHOOL_SETTINGS,
-                    schoolName: bd.schoolName || DEFAULT_SCHOOL_SETTINGS.schoolName,
-                    npsn: bd.npsn || DEFAULT_SCHOOL_SETTINGS.npsn,
-                    address: bd.address || DEFAULT_SCHOOL_SETTINGS.address,
-                    slogan: bd.slogan || DEFAULT_SCHOOL_SETTINGS.slogan,
-                    academicYear: bd.academicYear || DEFAULT_SCHOOL_SETTINGS.academicYear,
-                    semester: bd.semester || DEFAULT_SCHOOL_SETTINGS.semester,
-                    logoUrl: resolveSchoolLogo(typeof bd.logoUrl === 'string' ? bd.logoUrl : ''),
+                    ...defaultSchoolSettingsForInst,
+                    schoolName: safeBrandName,
+                    npsn: bd.npsn || defaultSchoolSettingsForInst.npsn,
+                    address: safeBrandAddress,
+                    slogan: bd.slogan || defaultSchoolSettingsForInst.slogan,
+                    academicYear: bd.academicYear || defaultSchoolSettingsForInst.academicYear,
+                    semester: bd.semester || defaultSchoolSettingsForInst.semester,
+                    logoUrl: resolveSchoolLogo(
+                      typeof bd.logoUrl === 'string' ? bd.logoUrl : '',
+                      institutionId
+                    ),
                   };
                   setSchoolSettings(fallbackResolved);
-                  applyBrandingSideEffects(fallbackResolved);
+                  applyBrandingSideEffects(fallbackResolved, institutionId);
                 } else {
-                  setSchoolSettings(DEFAULT_SCHOOL_SETTINGS);
+                  setSchoolSettings(defaultSchoolSettingsForInst);
                 }
               })
               .catch(() => {
-                setSchoolSettings(DEFAULT_SCHOOL_SETTINGS);
+                setSchoolSettings(defaultSchoolSettingsForInst);
               });
           }
           setLoading(false);
@@ -1220,23 +2601,37 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (isBootstrappedAdmin) {
             handleFirestoreError(err, OperationType.GET, 'school_settings/main');
           } else {
-            // Fallback aman ke school_branding jika rules belum selesai ter-deploy
-            getDoc(doc(db, 'school_branding', 'main'))
+            getDoc(tDoc('school_branding', 'main'))
               .then((brandSnap) => {
                 if (brandSnap.exists()) {
                   const bd = brandSnap.data();
+                  const safeBrandName =
+                    typeof bd.schoolName === 'string' &&
+                    bd.schoolName.trim() &&
+                    !(institutionId === 'annur_karisma' && isDemoPlaceholderSchoolName(bd.schoolName))
+                      ? bd.schoolName.trim()
+                      : defaultSchoolSettingsForInst.schoolName;
+                  const safeBrandAddress =
+                    typeof bd.address === 'string' &&
+                    bd.address.trim() &&
+                    !(institutionId === 'annur_karisma' && isDemoPlaceholderAddress(bd.address))
+                      ? bd.address.trim()
+                      : defaultSchoolSettingsForInst.address;
                   const fallbackResolved: SchoolSettings = {
-                    ...DEFAULT_SCHOOL_SETTINGS,
-                    schoolName: bd.schoolName || DEFAULT_SCHOOL_SETTINGS.schoolName,
-                    npsn: bd.npsn || DEFAULT_SCHOOL_SETTINGS.npsn,
-                    address: bd.address || DEFAULT_SCHOOL_SETTINGS.address,
-                    slogan: bd.slogan || DEFAULT_SCHOOL_SETTINGS.slogan,
-                    academicYear: bd.academicYear || DEFAULT_SCHOOL_SETTINGS.academicYear,
-                    semester: bd.semester || DEFAULT_SCHOOL_SETTINGS.semester,
-                    logoUrl: resolveSchoolLogo(typeof bd.logoUrl === 'string' ? bd.logoUrl : ''),
+                    ...defaultSchoolSettingsForInst,
+                    schoolName: safeBrandName,
+                    npsn: bd.npsn || defaultSchoolSettingsForInst.npsn,
+                    address: safeBrandAddress,
+                    slogan: bd.slogan || defaultSchoolSettingsForInst.slogan,
+                    academicYear: bd.academicYear || defaultSchoolSettingsForInst.academicYear,
+                    semester: bd.semester || defaultSchoolSettingsForInst.semester,
+                    logoUrl: resolveSchoolLogo(
+                      typeof bd.logoUrl === 'string' ? bd.logoUrl : '',
+                      institutionId
+                    ),
                   };
                   setSchoolSettings(fallbackResolved);
-                  applyBrandingSideEffects(fallbackResolved);
+                  applyBrandingSideEffects(fallbackResolved, institutionId);
                 }
               })
               .catch(() => {});
@@ -1249,7 +2644,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // 1b. Managed User Accounts (Khusus Admin)
       unsubscribers.push(
         onSnapshot(
-          collection(db, 'users'),
+          tCol('users'),
           (snap) => {
             const toIso = (val: unknown): string | undefined => {
               if (!val) return undefined;
@@ -1284,6 +2679,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     typeof data.avatarUrl === 'string' && data.avatarUrl.trim()
                       ? data.avatarUrl
                       : undefined,
+                  pendingActivation: data.pendingActivation === true,
+                  activationToken:
+                    typeof data.activationToken === 'string' ? data.activationToken : undefined,
+                  previousPendingUid:
+                    typeof data.previousPendingUid === 'string'
+                      ? data.previousPendingUid
+                      : undefined,
                   lastLoginAt: toIso(data.lastLoginAt),
                   createdAt: toIso(data.createdAt),
                   updatedAt: toIso(data.updatedAt),
@@ -1298,7 +2700,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // 1c. Kredensial Kartu Login khusus Admin agar password tetap terbuka lintas perangkat & sesi
       unsubscribers.push(
         onSnapshot(
-          collection(db, 'login_card_credentials'),
+          tCol('login_card_credentials'),
           (snap) => {
             const remoteCreds: SessionIssuedCredential[] = [];
             snap.docs.forEach((d) => {
@@ -1323,13 +2725,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
             const merged =
               remoteCreds.length > 0
-                ? saveStoredCredentials(remoteCreds)
-                : loadStoredCredentials();
+                ? saveStoredCredentials(remoteCreds, institutionId)
+                : loadStoredCredentials(institutionId);
             setIssuedCredentialsMap(merged);
           },
           () => {
             // Gunakan cache lokal bila koleksi belum tersedia
-            setIssuedCredentialsMap(loadStoredCredentials());
+            setIssuedCredentialsMap(loadStoredCredentials(institutionId));
           }
         )
       );
@@ -1340,7 +2742,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 2. Classes (wajib sertakan filter status agar sesuai constraint allow list di firestore.rules)
     unsubscribers.push(
       onSnapshot(
-        query(collection(db, 'classes'), where('status', 'in', ['Aktif', 'Arsip'])),
+        query(tCol('classes'), where('status', 'in', ['Aktif', 'Arsip'])),
         (snap) => {
           setClasses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Classroom, 'id'>) })));
         },
@@ -1351,7 +2753,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 3. Subjects (wajib sertakan filter status agar sesuai constraint allow list di firestore.rules)
     unsubscribers.push(
       onSnapshot(
-        query(collection(db, 'subjects'), where('status', 'in', ['Aktif', 'Arsip'])),
+        query(tCol('subjects'), where('status', 'in', ['Aktif', 'Arsip'])),
         (snap) => {
           setSubjects(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) })));
         },
@@ -1362,7 +2764,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 4. Announcements (wajib sertakan filter targetRole agar sesuai constraint allow list di firestore.rules)
     unsubscribers.push(
       onSnapshot(
-        query(collection(db, 'announcements'), where('targetRole', 'in', ['Semua', 'Guru', 'Murid'])),
+        query(tCol('announcements'), where('targetRole', 'in', ['Semua', 'Guru', 'Murid'])),
         (snap) => {
           setAnnouncements(
             snap.docs.map((d) => {
@@ -1388,8 +2790,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 5. Students (secure query per role — guru mengajar seluruh paket/rombel/kelas)
     const studentsQuery =
       isStaff || profile?.role === 'guru'
-        ? collection(db, 'students')
-        : query(collection(db, 'students'), where('ownerUid', '==', firebaseUser.uid));
+        ? tCol('students')
+        : query(tCol('students'), where('ownerUid', '==', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1403,10 +2805,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 6. Teachers (secure query per role)
     const teachersQuery = isStaff
-      ? collection(db, 'teachers')
+      ? tCol('teachers')
       : profile?.role === 'guru'
-        ? query(collection(db, 'teachers'), where('ownerUid', '==', firebaseUser.uid))
-        : query(collection(db, 'teachers'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('teachers'), where('ownerUid', '==', firebaseUser.uid))
+        : query(tCol('teachers'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1420,7 +2822,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 7. Assignments (wajib sertakan filter status agar sesuai constraint allow list di firestore.rules)
     const assignmentsQuery = query(
-      collection(db, 'assignments'),
+      tCol('assignments'),
       where('status', 'in', ['Aktif', 'Selesai'])
     );
 
@@ -1439,8 +2841,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 8. Teaching Documents (only for staff/teachers)
     if (profile?.role !== 'murid') {
       const docsQuery = isStaff
-        ? collection(db, 'teaching_documents')
-        : query(collection(db, 'teaching_documents'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? tCol('teaching_documents')
+        : query(tCol('teaching_documents'), where('accessUids', 'array-contains', firebaseUser.uid));
 
       unsubscribers.push(
         onSnapshot(
@@ -1476,10 +2878,154 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
 
+      // 8b. Issued Administrative Documents Archive (Database Surat Terbit)
+      const issuedDocsQuery =
+        isStaff || profile?.role === 'guru'
+          ? tCol('issued_documents')
+          : query(tCol('issued_documents'), where('accessUids', 'array-contains', firebaseUser.uid));
+
+      unsubscribers.push(
+        onSnapshot(
+          issuedDocsQuery,
+          (snap) => {
+            const mapped: IssuedDocument[] = snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                templateId: data.templateId || 'surat_aktif',
+                documentTitle: String(data.documentTitle || ''),
+                documentNumber: String(data.documentNumber || ''),
+                city: String(data.city || ''),
+                dateLabel: String(data.dateLabel || ''),
+                recipientName: String(data.recipientName || ''),
+                recipientMeta: String(data.recipientMeta || ''),
+                studentId: String(data.studentId || ''),
+                classId: String(data.classId || ''),
+                teacherId: String(data.teacherId || ''),
+                includeStudentData: Boolean(data.includeStudentData),
+                kopLineStyle: data.kopLineStyle || 'classic_double',
+                signatureScale: typeof data.signatureScale === 'number' ? data.signatureScale : 1.25,
+                openingText: String(data.openingText || ''),
+                bodyText: String(data.bodyText || ''),
+                closingText: String(data.closingText || ''),
+                teacherLabel: String(data.teacherLabel || ''),
+                teacherName: String(data.teacherName || ''),
+                teacherNip: String(data.teacherNip || ''),
+                headmasterTitle: String(data.headmasterTitle || ''),
+                headmasterName: String(data.headmasterName || ''),
+                headmasterNip: String(data.headmasterNip || ''),
+                status: data.status === 'Draft' ? 'Draft' : 'Terbit',
+                issuedByName: String(data.issuedByName || ''),
+                googleDocId: data.googleDocId ? String(data.googleDocId) : undefined,
+                googleDocUrl: data.googleDocUrl ? String(data.googleDocUrl) : undefined,
+                ownerUid: String(data.ownerUid || ''),
+                accessUids: Array.isArray(data.accessUids) ? data.accessUids : [],
+                createdAt: data.createdAt?.toDate
+                  ? data.createdAt.toDate().toISOString()
+                  : new Date().toISOString(),
+                updatedAt: data.updatedAt?.toDate
+                  ? data.updatedAt.toDate().toISOString()
+                  : new Date().toISOString(),
+              };
+            });
+            mapped.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            setIssuedDocuments(mapped);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'issued_documents')
+        )
+      );
+
+      // 8c. Admin TU Custom Tabs & Uploaded Correspondence Archives (Staff Only)
+      if (isStaff) {
+        unsubscribers.push(
+          onSnapshot(
+            tCol('admin_tu_tabs'),
+            (snap) => {
+              const mapped: AdminTuTab[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: d.id,
+                  name: String(data.name || ''),
+                  description: String(data.description || ''),
+                  codePrefix: String(data.codePrefix || ''),
+                  orderIndex: typeof data.orderIndex === 'number' ? data.orderIndex : 0,
+                  createdByName: String(data.createdByName || 'Admin TU'),
+                  ownerUid: String(data.ownerUid || ''),
+                  createdAt: data.createdAt?.toDate
+                    ? data.createdAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                  updatedAt: data.updatedAt?.toDate
+                    ? data.updatedAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                };
+              });
+              mapped.sort((a, b) => a.orderIndex - b.orderIndex || a.createdAt.localeCompare(b.createdAt));
+              setAdminTuTabs(mapped);
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'admin_tu_tabs')
+          )
+        );
+
+        unsubscribers.push(
+          onSnapshot(
+            tCol('tu_archives'),
+            (snap) => {
+              const mapped: TuArchiveDocument[] = snap.docs.map((d) => {
+                const data = d.data();
+                return {
+                  id: d.id,
+                  tabId: String(data.tabId || 'arsip_lainnya'),
+                  tabLabel: String(data.tabLabel || 'Arsip Lainnya'),
+                  archiveType:
+                    data.archiveType === 'surat_masuk' ||
+                    data.archiveType === 'surat_keluar' ||
+                    data.archiveType === 'arsip_lainnya' ||
+                    data.archiveType === 'custom'
+                      ? data.archiveType
+                      : 'arsip_lainnya',
+                  documentNumber: String(data.documentNumber || ''),
+                  title: String(data.title || ''),
+                  documentDate: String(data.documentDate || ''),
+                  receivedDate: String(data.receivedDate || ''),
+                  counterparty: String(data.counterparty || ''),
+                  classification: String(data.classification || 'Biasa'),
+                  disposition: String(data.disposition || ''),
+                  notes: String(data.notes || ''),
+                  fileName: String(data.fileName || ''),
+                  fileMimeType: String(data.fileMimeType || ''),
+                  fileSizeBytes: typeof data.fileSizeBytes === 'number' ? data.fileSizeBytes : 0,
+                  fileUrl: String(data.fileUrl || ''),
+                  externalLink: String(data.externalLink || ''),
+                  status:
+                    data.status === 'Perlu Tindak Lanjut' || data.status === 'Selesai'
+                      ? data.status
+                      : 'Tersimpan',
+                  uploadedByName: String(data.uploadedByName || 'Admin TU'),
+                  ownerUid: String(data.ownerUid || ''),
+                  accessUids: Array.isArray(data.accessUids) ? data.accessUids : [],
+                  createdAt: data.createdAt?.toDate
+                    ? data.createdAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                  updatedAt: data.updatedAt?.toDate
+                    ? data.updatedAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                };
+              });
+              mapped.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+              setTuArchives(mapped);
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'tu_archives')
+          )
+        );
+      } else {
+        setAdminTuTabs([]);
+        setTuArchives([]);
+      }
+
       // 9. Question Bank (staff & teachers only, visibility == 'Sekolah' or owned)
       const qbQuery = isStaff
-        ? collection(db, 'question_bank')
-        : query(collection(db, 'question_bank'), where('visibility', '==', 'Sekolah'));
+        ? tCol('question_bank')
+        : query(tCol('question_bank'), where('visibility', '==', 'Sekolah'));
 
       unsubscribers.push(
         onSnapshot(
@@ -1511,64 +3057,126 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
 
-    // 10. Exams (teachers/staff see owned/accessible; students see published online exams)
-    const examsQuery = isStaff
-      ? collection(db, 'exams')
-      : profile?.role === 'murid'
-        ? query(collection(db, 'exams'), where('isOnlinePublished', '==', true))
-        : query(collection(db, 'exams'), where('accessUids', 'array-contains', firebaseUser.uid));
+    // 10. Exams (staff sees all; students see published online exams; teachers see both owned/accessible AND published school exams)
+    const mapExamSnapshotDoc = (d: { id: string; data: () => Record<string, unknown> }): ExamPackage => {
+      const data = d.data();
+      const parsedPayload = safeJsonParse<{
+        paketBOrder?: string[];
+        paketBOptionMaps?: Record<string, number[]>;
+        paketCOrder?: string[];
+        paketCOptionMaps?: Record<string, number[]>;
+        questions?: ExamQuestion[];
+        targetClassIds?: string[];
+        targetClassNames?: string[];
+        distributionScope?: 'rombel' | 'paket';
+        sentOnlineAt?: string;
+        scheduledNote?: string;
+      }>(typeof data.payloadJson === 'string' ? data.payloadJson : '{}', {});
+      const createdTs = data.createdAt as { toDate?: () => Date } | undefined;
+      const updatedTs = data.updatedAt as { toDate?: () => Date } | undefined;
+      return {
+        id: d.id,
+        title: String(data.title || ''),
+        examType: (data.examType || 'UH') as ExamPackage['examType'],
+        paket: (data.paket || 'Paket C') as PaketType,
+        kelas: String(data.kelas || ''),
+        targetClassIds: Array.isArray(parsedPayload.targetClassIds)
+          ? parsedPayload.targetClassIds.filter((x) => typeof x === 'string' && x.trim())
+          : undefined,
+        targetClassNames: Array.isArray(parsedPayload.targetClassNames)
+          ? parsedPayload.targetClassNames.filter((x) => typeof x === 'string' && x.trim())
+          : undefined,
+        distributionScope:
+          parsedPayload.distributionScope === 'paket' ||
+          parsedPayload.distributionScope === 'rombel'
+            ? parsedPayload.distributionScope
+            : undefined,
+        sentOnlineAt:
+          typeof parsedPayload.sentOnlineAt === 'string'
+            ? parsedPayload.sentOnlineAt
+            : undefined,
+        scheduledNote:
+          typeof parsedPayload.scheduledNote === 'string' && parsedPayload.scheduledNote.trim()
+            ? parsedPayload.scheduledNote
+            : undefined,
+        mapel: String(data.mapel || ''),
+        materi: String(data.materi || ''),
+        academicYear: String(data.academicYear || ''),
+        semester: (data.semester === 'Genap' ? 'Genap' : 'Ganjil') as 'Ganjil' | 'Genap',
+        durationMinutes: Number(data.durationMinutes || 45),
+        hasPaketB: Boolean(data.hasPaketB),
+        paketBOrder: parsedPayload.paketBOrder || [],
+        paketBOptionMaps: parsedPayload.paketBOptionMaps || {},
+        paketCOrder: parsedPayload.paketCOrder || [],
+        paketCOptionMaps: parsedPayload.paketCOptionMaps || {},
+        isOnlinePublished: Boolean(data.isOnlinePublished),
+        questions: Array.isArray(parsedPayload.questions) ? parsedPayload.questions : [],
+        authorName: String(data.authorName || ''),
+        ownerUid: String(data.ownerUid || ''),
+        accessUids: Array.isArray(data.accessUids) ? (data.accessUids as string[]) : [],
+        createdAt: createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString(),
+        updatedAt: updatedTs?.toDate ? updatedTs.toDate().toISOString() : new Date().toISOString(),
+      };
+    };
 
-    unsubscribers.push(
-      onSnapshot(
-        examsQuery,
-        (snap) => {
-          setExams(
-            snap.docs.map((d) => {
-              const data = d.data();
-              const parsedPayload = safeJsonParse<{
-                paketBOrder?: string[];
-                paketBOptionMaps?: Record<string, number[]>;
-                paketCOrder?: string[];
-                paketCOptionMaps?: Record<string, number[]>;
-                questions?: ExamQuestion[];
-              }>(data.payloadJson, {});
-              return {
-                id: d.id,
-                title: data.title,
-                examType: data.examType,
-                paket: data.paket,
-                kelas: data.kelas,
-                mapel: data.mapel,
-                materi: data.materi,
-                academicYear: data.academicYear,
-                semester: data.semester,
-                durationMinutes: Number(data.durationMinutes || 45),
-                hasPaketB: Boolean(data.hasPaketB),
-                paketBOrder: parsedPayload.paketBOrder || [],
-                paketBOptionMaps: parsedPayload.paketBOptionMaps || {},
-                paketCOrder: parsedPayload.paketCOrder || [],
-                paketCOptionMaps: parsedPayload.paketCOptionMaps || {},
-                isOnlinePublished: Boolean(data.isOnlinePublished),
-                questions: Array.isArray(parsedPayload.questions) ? parsedPayload.questions : [],
-                authorName: data.authorName,
-                ownerUid: data.ownerUid,
-                accessUids: data.accessUids || [],
-                createdAt: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : new Date().toISOString(),
-                updatedAt: data.updatedAt?.toDate ? data.updatedAt.toDate().toISOString() : new Date().toISOString(),
-              };
-            })
-          );
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'exams')
-      )
-    );
+    if (isStaff || profile?.role === 'murid') {
+      const examsQuery = isStaff
+        ? tCol('exams')
+        : query(tCol('exams'), where('isOnlinePublished', '==', true));
+
+      unsubscribers.push(
+        onSnapshot(
+          examsQuery,
+          (snap) => {
+            setExams(snap.docs.map((d) => mapExamSnapshotDoc(d)));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'exams')
+        )
+      );
+    } else {
+      // Guru: gabungkan ujian yang dibuat/diakses guru + ujian online yang terbit (termasuk ASAT sekolah)
+      let accessibleExamsList: ExamPackage[] = [];
+      let publishedExamsList: ExamPackage[] = [];
+      const flushMergedTeacherExams = () => {
+        const merged = new Map<string, ExamPackage>();
+        publishedExamsList.forEach((ex) => merged.set(ex.id, ex));
+        accessibleExamsList.forEach((ex) => merged.set(ex.id, ex));
+        setExams(
+          Array.from(merged.values()).sort((a, b) =>
+            String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+          )
+        );
+      };
+
+      unsubscribers.push(
+        onSnapshot(
+          query(tCol('exams'), where('accessUids', 'array-contains', firebaseUser.uid)),
+          (snap) => {
+            accessibleExamsList = snap.docs.map((d) => mapExamSnapshotDoc(d));
+            flushMergedTeacherExams();
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'exams')
+        )
+      );
+
+      unsubscribers.push(
+        onSnapshot(
+          query(tCol('exams'), where('isOnlinePublished', '==', true)),
+          (snap) => {
+            publishedExamsList = snap.docs.map((d) => mapExamSnapshotDoc(d));
+            flushMergedTeacherExams();
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'exams')
+        )
+      );
+    }
 
     // 11. Exam Submissions
     const submissionsQuery = isStaff
-      ? collection(db, 'exam_submissions')
+      ? tCol('exam_submissions')
       : profile?.role === 'murid'
-        ? query(collection(db, 'exam_submissions'), where('studentUid', '==', firebaseUser.uid))
-        : query(collection(db, 'exam_submissions'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('exam_submissions'), where('studentUid', '==', firebaseUser.uid))
+        : query(tCol('exam_submissions'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1607,10 +3215,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 12. Attendance Sessions (role-scoped)
     const attendanceQuery = isStaff
-      ? collection(db, 'attendance_sessions')
+      ? tCol('attendance_sessions')
       : profile?.role === 'murid'
-        ? query(collection(db, 'attendance_sessions'), where('studentUids', 'array-contains', firebaseUser.uid))
-        : query(collection(db, 'attendance_sessions'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('attendance_sessions'), where('studentUids', 'array-contains', firebaseUser.uid))
+        : query(tCol('attendance_sessions'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1652,10 +3260,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 13. Tasks (strictly scoped to target class students or owning/accessing teachers & admins)
     const tasksQuery = isStaff
-      ? collection(db, 'tasks')
+      ? tCol('tasks')
       : profile?.role === 'murid'
-        ? query(collection(db, 'tasks'), where('targetStudentUids', 'array-contains', firebaseUser.uid))
-        : query(collection(db, 'tasks'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('tasks'), where('targetStudentUids', 'array-contains', firebaseUser.uid))
+        : query(tCol('tasks'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1697,10 +3305,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 14. Task Submissions (student sees own submissions; teacher/staff sees accessible submissions)
     const taskSubmissionsQuery = isStaff
-      ? collection(db, 'task_submissions')
+      ? tCol('task_submissions')
       : profile?.role === 'murid'
-        ? query(collection(db, 'task_submissions'), where('studentUid', '==', firebaseUser.uid))
-        : query(collection(db, 'task_submissions'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('task_submissions'), where('studentUid', '==', firebaseUser.uid))
+        : query(tCol('task_submissions'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1743,8 +3351,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 15. Grade Weights (staff & teachers)
     if (profile?.role !== 'murid') {
       const weightsQuery = isStaff
-        ? collection(db, 'grade_weights')
-        : query(collection(db, 'grade_weights'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? tCol('grade_weights')
+        : query(tCol('grade_weights'), where('accessUids', 'array-contains', firebaseUser.uid));
 
       unsubscribers.push(
         onSnapshot(
@@ -1778,10 +3386,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 16. Grade Records (students see only their own grades; teachers/staff see accessible records)
     const gradeRecordsQuery = isStaff
-      ? collection(db, 'grade_records')
+      ? tCol('grade_records')
       : profile?.role === 'murid'
-        ? query(collection(db, 'grade_records'), where('studentUid', '==', firebaseUser.uid))
-        : query(collection(db, 'grade_records'), where('accessUids', 'array-contains', firebaseUser.uid));
+        ? query(tCol('grade_records'), where('studentUid', '==', firebaseUser.uid))
+        : query(tCol('grade_records'), where('accessUids', 'array-contains', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1900,7 +3508,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (isStaff) {
       unsubscribers.push(
         onSnapshot(
-          collection(db, 'online_classes'),
+          tCol('online_classes'),
           (snap) => {
             setOnlineClasses(snap.docs.map((d) => mapOnlineClassDoc(d)));
           },
@@ -1918,7 +3526,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'online_classes'), where('isPublished', '==', true)),
+          query(tCol('online_classes'), where('isPublished', '==', true)),
           (snap) => {
             publishedMap.clear();
             snap.docs.forEach((d) => publishedMap.set(d.id, mapOnlineClassDoc(d)));
@@ -1929,7 +3537,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'online_classes'), where('ownerUid', '==', firebaseUser.uid)),
+          query(tCol('online_classes'), where('ownerUid', '==', firebaseUser.uid)),
           (snap) => {
             ownMap.clear();
             snap.docs.forEach((d) => ownMap.set(d.id, mapOnlineClassDoc(d)));
@@ -1941,7 +3549,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } else {
       unsubscribers.push(
         onSnapshot(
-          query(collection(db, 'online_classes'), where('isPublished', '==', true)),
+          query(tCol('online_classes'), where('isPublished', '==', true)),
           (snap) => {
             setOnlineClasses(snap.docs.map((d) => mapOnlineClassDoc(d)));
           },
@@ -1953,8 +3561,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // 18. Online Class Progress (murid lihat miliknya; staff & guru lihat rekap progres)
     const progressQuery =
       isStaff || profile?.role === 'guru'
-        ? collection(db, 'online_class_progress')
-        : query(collection(db, 'online_class_progress'), where('studentUid', '==', firebaseUser.uid));
+        ? tCol('online_class_progress')
+        : query(tCol('online_class_progress'), where('studentUid', '==', firebaseUser.uid));
 
     unsubscribers.push(
       onSnapshot(
@@ -1992,8 +3600,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // 19. Online Class Forum Comments (diskusi & tanya jawab tutor)
     const commentsQuery = isStaff
-      ? collection(db, 'online_class_comments')
-      : query(collection(db, 'online_class_comments'), where('paket', 'in', ['Paket A', 'Paket B', 'Paket C']));
+      ? tCol('online_class_comments')
+      : query(tCol('online_class_comments'), where('paket', 'in', ['Paket A', 'Paket B', 'Paket C']));
 
     unsubscribers.push(
       onSnapshot(
@@ -2025,10 +3633,168 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       )
     );
 
+    // 19b. Direct Messages (Pesan Instan Real-Time Guru & Siswa)
+    const directMsgQuery = isStaff
+      ? tCol('direct_messages')
+      : query(tCol('direct_messages'), where('participantUids', 'array-contains', firebaseUser.uid));
+
+    unsubscribers.push(
+      onSnapshot(
+        directMsgQuery,
+        (snap) => {
+          setDirectMessages(
+            snap.docs
+              .map((d) => {
+                const data = d.data();
+                const validTopic = [
+                  'Materi Pembelajaran',
+                  'Ujian Berlangsung',
+                  'Tugas',
+                  'Umum',
+                ].includes(String(data.topic || ''))
+                  ? (data.topic as DirectMessageTopic)
+                  : 'Umum';
+                return {
+                  id: d.id,
+                  threadId: String(data.threadId || ''),
+                  senderUid: String(data.senderUid || ''),
+                  senderName: String(data.senderName || 'Pengguna SIAKAD'),
+                  senderRole: (['admin', 'kepala_pkbm', 'guru', 'murid'].includes(
+                    String(data.senderRole || '')
+                  )
+                    ? data.senderRole
+                    : 'murid') as DirectMessage['senderRole'],
+                  recipientUid: String(data.recipientUid || ''),
+                  recipientName: String(data.recipientName || 'Pengguna SIAKAD'),
+                  recipientRole: (['admin', 'kepala_pkbm', 'guru', 'murid'].includes(
+                    String(data.recipientRole || '')
+                  )
+                    ? data.recipientRole
+                    : 'guru') as DirectMessage['recipientRole'],
+                  participantUids: Array.isArray(data.participantUids)
+                    ? data.participantUids.filter((x): x is string => typeof x === 'string')
+                    : [],
+                  studentId: String(data.studentId || ''),
+                  teacherId: String(data.teacherId || ''),
+                  className: String(data.className || ''),
+                  paket: (data.paket === 'Paket A' ||
+                  data.paket === 'Paket B' ||
+                  data.paket === 'Paket C'
+                    ? data.paket
+                    : 'Paket C') as PaketType,
+                  topic: validTopic,
+                  contextTitle: String(data.contextTitle || ''),
+                  message: String(data.message || ''),
+                  isRead: Boolean(data.isRead),
+                  createdAt: data.createdAt?.toDate
+                    ? data.createdAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                  updatedAt: data.updatedAt?.toDate
+                    ? data.updatedAt.toDate().toISOString()
+                    : new Date().toISOString(),
+                };
+              })
+              .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'direct_messages')
+      )
+    );
+
+    // 19c. Monthly Activity Progress Logs (Catatan Progres Laporan Aktivitas Bulanan Guru - Offline-First IndexedDB)
+    const monthlyProgressQuery = isStaff
+      ? tCol('monthly_progress_logs')
+      : profile?.role === 'murid'
+        ? query(tCol('monthly_progress_logs'), where('studentUid', '==', firebaseUser.uid))
+        : query(tCol('monthly_progress_logs'), where('accessUids', 'array-contains', firebaseUser.uid));
+
+    unsubscribers.push(
+      onSnapshot(
+        monthlyProgressQuery,
+        (snap) => {
+          const validCategories: MonthlyProgressCategory[] = [
+            'Progres Akademik',
+            'Kehadiran & Disiplin',
+            'Pendampingan Khusus',
+            'Capaian Proyek',
+          ];
+          const remoteLogs: MonthlyActivityProgressLog[] = snap.docs
+            .map((d) => {
+              const data = d.data();
+              const cat = validCategories.includes(data.category as MonthlyProgressCategory)
+                ? (data.category as MonthlyProgressCategory)
+                : 'Progres Akademik';
+              return {
+                id: d.id,
+                monthKey: String(data.monthKey || ''),
+                studentId: String(data.studentId || ''),
+                studentUid: String(data.studentUid || ''),
+                studentName: String(data.studentName || ''),
+                studentNis: String(data.studentNis || ''),
+                paket: (data.paket === 'Paket A' ||
+                data.paket === 'Paket B' ||
+                data.paket === 'Paket C'
+                  ? data.paket
+                  : 'Paket C') as PaketType,
+                classId: String(data.classId || ''),
+                className: String(data.className || ''),
+                subjectName: String(data.subjectName || ''),
+                category: cat,
+                progressPercent: Math.min(100, Math.max(0, Number(data.progressPercent || 0))),
+                summaryNote: String(data.summaryNote || ''),
+                followUpPlan: String(data.followUpPlan || ''),
+                teacherId: String(data.teacherId || ''),
+                teacherName: String(data.teacherName || 'Tutor PKBM'),
+                ownerUid: String(data.ownerUid || ''),
+                accessUids: Array.isArray(data.accessUids)
+                  ? data.accessUids.filter((x): x is string => typeof x === 'string')
+                  : [],
+                createdAt: data.createdAt?.toDate
+                  ? data.createdAt.toDate().toISOString()
+                  : new Date().toISOString(),
+                updatedAt: data.updatedAt?.toDate
+                  ? data.updatedAt.toDate().toISOString()
+                  : new Date().toISOString(),
+                localSyncState: 'synced' as const,
+              };
+            })
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+          setMonthlyProgressLogs(remoteLogs);
+          void listPendingMutations({
+            institutionId,
+            userUid: firebaseUser.uid,
+          }).then((pendingMuts) => {
+            const pendingUpsertIds = new Set(
+              pendingMuts
+                .filter((m) => m.kind === 'monthly_progress_upsert')
+                .map((m) => m.docId)
+            );
+            const pendingDeleteIds = new Set(
+              pendingMuts
+                .filter((m) => m.kind === 'monthly_progress_delete')
+                .map((m) => m.docId)
+            );
+            void syncRemoteMonthlyProgressToIdb(
+              institutionId,
+              remoteLogs,
+              pendingUpsertIds,
+              pendingDeleteIds
+            );
+          });
+        },
+        (err) => {
+          if (!isLikelyOfflineError(err)) {
+            handleFirestoreError(err, OperationType.LIST, 'monthly_progress_logs');
+          }
+        }
+      )
+    );
+
     // 20. Galeri 5 Foto Kegiatan Belajar Mengajar (tampil di laman depan & dasbor)
     unsubscribers.push(
       onSnapshot(
-        query(collection(db, 'gallery_photos'), where('slotIndex', '>=', 1), where('slotIndex', '<=', 5)),
+        query(tCol('gallery_photos'), where('slotIndex', '>=', 1), where('slotIndex', '<=', 5)),
         (snap) => {
           const remoteItems = snap.docs.map((d) => {
             const data = d.data();
@@ -2045,7 +3811,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
           const merged = mergeGalleryPhotosWithDefaults(remoteItems);
           setActivityGalleryPhotos(merged);
-          writeCachedPublicGalleryPhotos(merged);
+          writeCachedPublicGalleryPhotos(merged, institutionId);
         },
         (err) => {
           console.warn('Gagal menyinkronkan galeri foto KBM:', err);
@@ -2056,7 +3822,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       unsubscribers.forEach((unsub) => unsub());
     };
-  }, [authMode, firebaseUser, isBootstrappedAdmin, profile?.name, profile?.role, profile?.status, seedFirestoreIfEmpty]);
+  }, [
+    authMode,
+    firebaseUser,
+    isBootstrappedAdmin,
+    institutionId,
+    defaultSchoolSettingsForInst,
+    defaultStampForInst,
+    tCol,
+    tDoc,
+    profile?.name,
+    profile?.role,
+    profile?.status,
+    seedFirestoreIfEmpty,
+  ]);
 
   // Helper to generate safe Firestore doc IDs matching ^[a-zA-Z0-9_\-]+$
   const makeId = (prefix: string) =>
@@ -2085,7 +3864,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         reader.readAsDataURL(file);
       });
 
-    if (authMode === 'firebase' && firebaseUser && !storageUnavailableRef.current) {
+    if (
+      authMode === 'firebase' &&
+      firebaseUser &&
+      !storageUnavailableRef.current &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
       try {
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
         const assetRef = storageRef(storage, `tasks/${folder}/${Date.now()}_${safeName}`);
@@ -2190,11 +3974,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     setSchoolSettings(next);
-    applyBrandingSideEffects(next);
+    applyBrandingSideEffects(next, institutionId);
     if (authMode === 'firebase' && firebaseUser) {
       try {
         await Promise.all([
-          setDoc(doc(db, 'school_settings', 'main'), {
+          setDoc(tDoc('school_settings', 'main'), {
             schoolName: next.schoolName.slice(0, 150),
             npsn: next.npsn.slice(0, 24),
             address: next.address.slice(0, 300),
@@ -2214,7 +3998,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedBy: firebaseUser.uid,
             updatedAt: serverTimestamp(),
           }),
-          setDoc(doc(db, 'school_branding', 'main'), {
+          setDoc(tDoc('school_branding', 'main'), {
             schoolName: next.schoolName.slice(0, 150),
             npsn: next.npsn.slice(0, 24),
             address: next.address.slice(0, 300),
@@ -2266,7 +4050,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'students', id);
+        const docRef = tDoc('students', id);
         if (existingItem) {
           await updateDoc(docRef, {
             nis: fullItem.nis,
@@ -2315,7 +4099,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (classTasks.length > 0) {
             await Promise.all(
               classTasks.map((t) =>
-                updateDoc(doc(db, 'tasks', t.id), {
+                updateDoc(tDoc('tasks', t.id), {
                   targetStudentUids: Array.from(new Set([...(t.targetStudentUids || []), fullItem.ownerUid])).slice(0, 100),
                   updatedAt: serverTimestamp(),
                 }).catch(() => {})
@@ -2340,7 +4124,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               linkedAccounts
                 .filter((acc) => acc.classLabel !== nextClassLabel || !acc.linkedEntityId)
                 .map((acc) =>
-                  updateDoc(doc(db, 'users', acc.docId || acc.uid), {
+                  updateDoc(tDoc('users', acc.docId || acc.uid), {
                     classLabel: nextClassLabel,
                     linkedEntityId: acc.linkedEntityId || id,
                     nis: acc.nis || fullItem.nis,
@@ -2361,15 +4145,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return next;
       });
     }
+    return fullItem;
   };
 
   const deleteStudent = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'students', id));
+        await deleteDoc(tDoc('students', id));
         // Hapus akun login murid yang tertaut agar tidak tertinggal akun yatim
         const linkedUsers = await getDocs(
-          query(collection(db, 'users'), where('linkedEntityId', '==', id))
+          query(tCol('users'), where('linkedEntityId', '==', id))
         ).catch(() => null);
         if (linkedUsers && !linkedUsers.empty) {
           await Promise.all(
@@ -2378,7 +4163,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               .map(async (uDoc) => {
                 const uname = normalizeUsername(String(uDoc.data()?.username || ''));
                 if (uname) {
-                  await deleteDoc(doc(db, 'account_lookups', uname)).catch(() => {});
+                  await deleteDoc(tDoc('account_lookups', uname)).catch(() => {});
                 }
                 await deleteDoc(uDoc.ref).catch(() => {});
               })
@@ -2780,7 +4565,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     await Promise.all(
       updates.map((u) =>
-        updateDoc(doc(db, 'users', u.docId), {
+        updateDoc(tDoc('users', u.docId), {
           classLabel: u.nextLabel,
           linkedEntityId: u.stuId,
           ...(u.nis ? { nis: u.nis } : {}),
@@ -2850,7 +4635,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         stu.paket !== nextPaket;
 
       if (placementChanged || accessChanged) {
-        await updateDoc(doc(db, 'students', stu.id), {
+        await updateDoc(tDoc('students', stu.id), {
           paket: nextPaket,
           classId: nextClassId,
           className: nextClassName,
@@ -2867,7 +4652,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const boundedCount = Math.max(0, Math.min(100, actualCount));
       const nextCapacity = Math.max(cls.capacity || 35, boundedCount, 1);
       if (cls.studentCount !== boundedCount || cls.capacity < boundedCount) {
-        await updateDoc(doc(db, 'classes', cls.id), {
+        await updateDoc(tDoc('classes', cls.id), {
           studentCount: boundedCount,
           capacity: Math.min(100, nextCapacity),
           updatedAt: serverTimestamp(),
@@ -2883,6 +4668,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const applyCanonicalCipanasSpreadsheetData: DataContextValue['applyCanonicalCipanasSpreadsheetData'] = useCallback(async () => {
+    if (institutionId !== 'annur_karisma') {
+      return {
+        totalClasses: classes.length,
+        totalStudents: students.length,
+        createdStudents: 0,
+        updatedStudents: 0,
+        removedLegacyStudents: 0,
+        removedLegacyClasses: 0,
+        syncedAccounts: 0,
+      };
+    }
     const academicYear = schoolSettings.academicYear || '2026/2027';
 
     // Mode Demo / Lokal
@@ -2939,12 +4735,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       usersSnap,
       credsSnap,
     ] = await Promise.all([
-      getDocs(query(collection(db, 'classes'), where('status', 'in', ['Aktif', 'Arsip']))),
-      getDocs(collection(db, 'students')),
-      getDocs(collection(db, 'teachers')),
-      getDocs(query(collection(db, 'assignments'), where('status', 'in', ['Aktif', 'Selesai']))),
-      getDocs(collection(db, 'users')),
-      getDocs(collection(db, 'login_card_credentials')).catch(() => null),
+      getDocs(query(tCol('classes'), where('status', 'in', ['Aktif', 'Arsip']))),
+      getDocs(tCol('students')),
+      getDocs(tCol('teachers')),
+      getDocs(query(tCol('assignments'), where('status', 'in', ['Aktif', 'Selesai']))),
+      getDocs(tCol('users')),
+      getDocs(tCol('login_card_credentials')).catch(() => null),
     ]);
 
     const liveClasses = classesSnap.docs.map((d) => ({
@@ -2988,7 +4784,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? existingHomeroom.homeroomTeacherName
           : c.homeroomTeacherName;
       const finalCapacity = Math.min(100, Math.max(c.capacity, c.studentCount, 1));
-      const clsRef = doc(db, 'classes', c.id);
+      const clsRef = tDoc('classes', c.id);
 
       if (existingById) {
         phase1Ops.push((batch) => {
@@ -3163,7 +4959,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           new Set([...(matched.accessUids || []), adminUid, ...teacherUids].filter(Boolean))
         ).slice(0, 30);
 
-        const stuRef = doc(db, 'students', matched.id);
+        const stuRef = tDoc('students', matched.id);
         const safeNisn = (seed.nisn || '').slice(0, 32);
         phase2Ops.push((batch) => {
           batch.update(stuRef, {
@@ -3210,7 +5006,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           30
         );
 
-        const stuRef = doc(db, 'students', seed.id);
+        const stuRef = tDoc('students', seed.id);
         const safeNisn = (seed.nisn || '').slice(0, 32);
         phase2Ops.push((batch) => {
           batch.set(stuRef, {
@@ -3281,7 +5077,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isDummy = LEGACY_DEMO_STUDENT_IDS.has(s.id) || legacyDummyNames.has(sName);
       const isDuplicateOfCanonical = (Boolean(sNisn) && canonicalNisnSet.has(sNisn)) || canonicalNameSet.has(sName);
       if (isDummy || isDuplicateOfCanonical) {
-        const stuRef = doc(db, 'students', s.id);
+        const stuRef = tDoc('students', s.id);
         phase2Ops.push((batch) => {
           batch.delete(stuRef);
         });
@@ -3301,7 +5097,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const mappedId = LEGACY_CLASS_ID_TO_CIPANAS[asg.classId];
       const targetCls = mappedId ? canonicalClassById.get(mappedId) : undefined;
       if (targetCls && (asg.classId !== targetCls.id || asg.className !== targetCls.name)) {
-        const asgRef = doc(db, 'assignments', asg.id);
+        const asgRef = tDoc('assignments', asg.id);
         phase3Ops.push((batch) => {
           batch.update(asgRef, {
             classId: targetCls.id,
@@ -3337,7 +5133,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const expectedLabel = formatStudentAccountClassLabel(stu.paket, stu.className);
       if (acc.classLabel !== expectedLabel || acc.linkedEntityId !== stu.id) {
-        const userRef = doc(db, 'users', docId);
+        const userRef = tDoc('users', docId);
         phase3Ops.push((batch) => {
           batch.update(userRef, {
             classLabel: expectedLabel,
@@ -3350,7 +5146,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (liveCredIds.has(uid)) {
-        const credRef = doc(db, 'login_card_credentials', uid);
+        const credRef = tDoc('login_card_credentials', uid);
         phase3Ops.push((batch) => {
           batch.update(credRef, {
             classLabel: expectedLabel,
@@ -3372,7 +5168,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         LEGACY_PLACEHOLDER_CLASS_NAMES.has(clsNameLower) ||
         canonicalNameLowerSet.has(clsNameLower);
       if (isLegacyPlaceholder) {
-        const clsRef = doc(db, 'classes', cls.id);
+        const clsRef = tDoc('classes', cls.id);
         phase3Ops.push((batch) => {
           batch.delete(clsRef);
         });
@@ -3393,9 +5189,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [authMode, firebaseUser, isBootstrappedAdmin, profile?.uid, schoolSettings.academicYear, persistDemoCache]);
 
-  // Otomatis rapikan rombel & data siswa Cipanas sekali saat Admin login jika masih ditemukan rombel placeholder lama
+  // Otomatis rapikan rombel & data siswa Cipanas sekali saat Admin PKBM Annur Karisma login
   useEffect(() => {
     if (
+      institutionId !== 'annur_karisma' ||
       authMode !== 'firebase' ||
       !firebaseUser ||
       !isBootstrappedAdmin ||
@@ -3412,8 +5209,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         LEGACY_PLACEHOLDER_CLASS_NAMES.has(c.name.trim().replace(/\s+/g, ' ').toLowerCase())
     );
     const hasAllNineCipanas = CIPANAS_CLASSES.every((cc) => classes.some((c) => c.id === cc.id));
+    const hasMissingCanonicalStudents =
+      students.length > 0 && students.length < CIPANAS_STUDENTS.length;
 
-    if (hasLegacyClass || !hasAllNineCipanas) {
+    if (hasLegacyClass || !hasAllNineCipanas || hasMissingCanonicalStudents) {
       autoReconciledCipanasRef.current = true;
       applyCanonicalCipanasSpreadsheetData().catch((err) => {
         console.error('Gagal melakukan penyesuaian otomatis rombel Cipanas:', err);
@@ -3422,6 +5221,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       autoReconciledCipanasRef.current = true;
     }
   }, [
+    institutionId,
     authMode,
     firebaseUser,
     isBootstrappedAdmin,
@@ -3467,7 +5267,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (authMode === 'firebase' && firebaseUser) {
       let existsInDb = Boolean(existingItem);
       try {
-        const docRef = doc(db, 'teachers', id);
+        const docRef = tDoc('teachers', id);
         if (!existsInDb) {
           const snap = await getDoc(docRef);
           existsInDb = snap.exists();
@@ -3522,10 +5322,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteTeacher = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'teachers', id));
+        await deleteDoc(tDoc('teachers', id));
         // Hapus akun login guru yang tertaut agar tidak muncul lagi sebagai akun tanpa data master
         const linkedUsers = await getDocs(
-          query(collection(db, 'users'), where('linkedEntityId', '==', id))
+          query(tCol('users'), where('linkedEntityId', '==', id))
         ).catch(() => null);
         if (linkedUsers && !linkedUsers.empty) {
           await Promise.all(
@@ -3534,7 +5334,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               .map(async (uDoc) => {
                 const uname = normalizeUsername(String(uDoc.data()?.username || ''));
                 if (uname) {
-                  await deleteDoc(doc(db, 'account_lookups', uname)).catch(() => {});
+                  await deleteDoc(tDoc('account_lookups', uname)).catch(() => {});
                 }
                 await deleteDoc(uDoc.ref).catch(() => {});
               })
@@ -3566,7 +5366,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'subjects', id);
+        const docRef = tDoc('subjects', id);
         if (existingItem) {
           await updateDoc(docRef, {
             code: fullItem.code,
@@ -3607,7 +5407,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteSubject = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'subjects', id));
+        await deleteDoc(tDoc('subjects', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `subjects/${id}`);
       }
@@ -3645,7 +5445,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'classes', id);
+        const docRef = tDoc('classes', id);
         if (existingItem) {
           await updateDoc(docRef, {
             name: fullItem.name,
@@ -3691,7 +5491,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               studentsInCls
                 .filter((s) => homeroomUids.some((hUid) => !(s.accessUids || []).includes(hUid)))
                 .map((s) =>
-                  updateDoc(doc(db, 'students', s.id), {
+                  updateDoc(tDoc('students', s.id), {
                     accessUids: Array.from(
                       new Set([...(s.accessUids || []), uid, ...homeroomUids])
                     ).slice(0, 30),
@@ -3716,7 +5516,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteClassroom = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'classes', id));
+        await deleteDoc(tDoc('classes', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `classes/${id}`);
       }
@@ -3739,7 +5539,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (authMode === 'firebase' && firebaseUser) {
       try {
         const snap = await getDocs(
-          query(collection(db, 'subjects'), where('status', 'in', ['Aktif', 'Arsip']))
+          query(tCol('subjects'), where('status', 'in', ['Aktif', 'Arsip']))
         );
         currentSubjects = snap.docs.map((d) => ({
           id: d.id,
@@ -3823,7 +5623,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const chunk = allOps.slice(i, i + 350);
         const batch = writeBatch(db);
         for (const op of chunk) {
-          const ref = doc(db, 'subjects', op.sub.id);
+          const ref = tDoc('subjects', op.sub.id);
           if (op.type === 'create') {
             batch.set(ref, {
               code: op.sub.code,
@@ -3892,9 +5692,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (authMode === 'firebase' && firebaseUser) {
       try {
         const [tSnap, uSnap, cSnap] = await Promise.all([
-          getDocs(collection(db, 'teachers')),
-          getDocs(collection(db, 'users')),
-          getDocs(query(collection(db, 'classes'), where('status', 'in', ['Aktif', 'Arsip']))),
+          getDocs(tCol('teachers')),
+          getDocs(tCol('users')),
+          getDocs(query(tCol('classes'), where('status', 'in', ['Aktif', 'Arsip']))),
         ]);
         liveTeachers = tSnap.docs.map((d) => ({
           id: d.id,
@@ -3913,7 +5713,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    // 3. Rekonsiliasi 7 Guru / Tutor Resmi PKBM Annur Karisma (perbaikan ejaan EYD V + mapel ampuan resmi)
+    // 3. Rekonsiliasi 7 Guru / Tutor Resmi PKBM Annur Karisma (khusus lembaga Annur Karisma)
     const realNonDemoAccountUids = new Set(
       liveAccounts.filter((a) => !a.uid.startsWith('demo_')).map((a) => a.uid)
     );
@@ -3921,6 +5721,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const teacherIdsToDelete = new Set<string>();
     const canonicalResolvedTeacherIds = new Map<string, Teacher>();
 
+    if (institutionId === 'annur_karisma') {
     for (const canon of CANONICAL_PKBM_TEACHERS) {
       // Cari semua baris guru yang namanya cocok dengan guru resmi ini (termasuk variasi typo)
       const nameMatchedDocs = workingTeachers.filter(
@@ -4053,12 +5854,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             userPatch.linkedEntityId = resolvedTeacher.id;
           }
           try {
-            await updateDoc(doc(db, 'users', matchedAccount.uid), userPatch);
+            await updateDoc(tDoc('users', matchedAccount.uid), userPatch);
           } catch (err) {
             console.warn('Gagal menyinkronkan ejaan nama akun guru:', err);
           }
           try {
-            const cardRef = doc(db, 'login_card_credentials', matchedAccount.uid);
+            const cardRef = tDoc('login_card_credentials', matchedAccount.uid);
             const cardSnap = await getDoc(cardRef);
             if (cardSnap.exists()) {
               const cardPatch: Record<string, unknown> = {
@@ -4076,6 +5877,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
       }
+    }
     }
 
     // 3b. Bersihkan guru dummy lama (fiktif) yang tidak tertaut ke akun login real mana pun
@@ -4096,7 +5898,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         for (let i = 0; i < delIds.length; i += 350) {
           const batch = writeBatch(db);
           for (const tid of delIds.slice(i, i + 350)) {
-            batch.delete(doc(db, 'teachers', tid));
+            batch.delete(tDoc('teachers', tid));
           }
           try {
             await batch.commit();
@@ -4168,7 +5970,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (authMode === 'firebase' && firebaseUser) {
           const batch = writeBatch(db);
           for (const cls of classesToFix) {
-            batch.update(doc(db, 'classes', cls.id), {
+            batch.update(tDoc('classes', cls.id), {
               homeroomTeacherId: cls.homeroomTeacherId,
               homeroomTeacherName: cls.homeroomTeacherName,
               updatedAt: serverTimestamp(),
@@ -4232,7 +6034,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (authMode === 'firebase' && firebaseUser) {
       try {
         const snap = await getDocs(
-          query(collection(db, 'assignments'), where('status', 'in', ['Aktif', 'Selesai']))
+          query(tCol('assignments'), where('status', 'in', ['Aktif', 'Selesai']))
         );
         currentAssignments = snap.docs.map((d) => ({
           id: d.id,
@@ -4398,7 +6200,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       for (let i = 0; i < deleteList.length; i += 300) {
         const batch = writeBatch(db);
         for (const delId of deleteList.slice(i, i + 300)) {
-          batch.delete(doc(db, 'assignments', delId));
+          batch.delete(tDoc('assignments', delId));
         }
         try {
           await batch.commit();
@@ -4411,7 +6213,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       for (let i = 0; i < toUpdate.length; i += 300) {
         const batch = writeBatch(db);
         for (const item of toUpdate.slice(i, i + 300)) {
-          batch.update(doc(db, 'assignments', item.id), {
+          batch.update(tDoc('assignments', item.id), {
             teacherId: item.teacherId,
             teacherName: item.teacherName,
             teacherUid: item.teacherUid,
@@ -4440,7 +6242,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       for (let i = 0; i < toCreate.length; i += 5) {
         const batch = writeBatch(db);
         for (const item of toCreate.slice(i, i + 5)) {
-          batch.set(doc(db, 'assignments', item.id), {
+          batch.set(tDoc('assignments', item.id), {
             teacherId: item.teacherId,
             teacherName: item.teacherName,
             teacherUid: item.teacherUid,
@@ -4484,9 +6286,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  // Otomatis sinkronkan 7 Guru Resmi PKBM Annur Karisma (ejaan EYD V + mapel Kurikulum Merdeka) sekali saat Admin login
+  // Otomatis sinkronkan 7 Guru Resmi PKBM Annur Karisma (khusus lembaga Annur Karisma)
   useEffect(() => {
     if (
+      institutionId !== 'annur_karisma' ||
       authMode !== 'firebase' ||
       !firebaseUser ||
       !isBootstrappedAdmin ||
@@ -4527,6 +6330,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    institutionId,
     authMode,
     firebaseUser,
     isBootstrappedAdmin,
@@ -4562,7 +6366,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'assignments', id);
+        const docRef = tDoc('assignments', id);
         if (existingItem) {
           await updateDoc(docRef, {
             teacherId: fullItem.teacherId,
@@ -4619,7 +6423,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             studentsInAssignedClass
               .filter((s) => grantUids.some((gUid) => !(s.accessUids || []).includes(gUid)))
               .map((s) =>
-                updateDoc(doc(db, 'students', s.id), {
+                updateDoc(tDoc('students', s.id), {
                   accessUids: Array.from(
                     new Set([...(s.accessUids || []), uid, ...grantUids])
                   ).slice(0, 30),
@@ -4643,7 +6447,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteAssignment = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'assignments', id));
+        await deleteDoc(tDoc('assignments', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `assignments/${id}`);
       }
@@ -4673,7 +6477,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await setDoc(doc(db, 'announcements', id), {
+        await setDoc(tDoc('announcements', id), {
           title: newItem.title,
           content: newItem.content,
           category: newItem.category,
@@ -4698,7 +6502,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteAnnouncement = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'announcements', id));
+        await deleteDoc(tDoc('announcements', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `announcements/${id}`);
       }
@@ -4727,7 +6531,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'teaching_documents', id);
+        const docRef = tDoc('teaching_documents', id);
         if (existingItem) {
           await updateDoc(docRef, {
             title: savedDoc.title.slice(0, 160),
@@ -4778,7 +6582,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteTeachingDocument = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'teaching_documents', id));
+        await deleteDoc(tDoc('teaching_documents', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `teaching_documents/${id}`);
       }
@@ -4786,6 +6590,544 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const next = teachingDocuments.filter((d) => d.id !== id);
       setTeachingDocuments(next);
       persistDemoCache({ teachingDocuments: next });
+    }
+  };
+
+  const saveIssuedDocument: DataContextValue['saveIssuedDocument'] = async (item) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+    const id = item.id || makeId('srt');
+    const existingItem = issuedDocuments.find((d) => d.id === id);
+    const nowIso = new Date().toISOString();
+    const mergedAccessUids = Array.from(
+      new Set([
+        ...(existingItem?.accessUids || []),
+        ...(item.accessUids || []),
+        uid,
+      ].filter((u) => /^[a-zA-Z0-9_-]{1,128}$/.test(u)))
+    ).slice(0, 30);
+
+    const clampedScale = Math.min(1.6, Math.max(0.8, Number(item.signatureScale || 1.25)));
+    const safeTitle = (item.documentTitle || 'SURAT RESMI').trim().slice(0, 160);
+    const safeIssuer = (item.issuedByName || profile?.name || 'Admin PKBM').trim().slice(0, 120);
+
+    const savedDoc: IssuedDocument = {
+      id,
+      templateId: item.templateId,
+      documentTitle: safeTitle.length >= 2 ? safeTitle : 'SURAT RESMI',
+      documentNumber: (item.documentNumber || '').trim().slice(0, 80),
+      city: (item.city || '').trim().slice(0, 80),
+      dateLabel: (item.dateLabel || '').trim().slice(0, 80),
+      recipientName: (item.recipientName || '').trim().slice(0, 160),
+      recipientMeta: (item.recipientMeta || '').trim().slice(0, 200),
+      studentId: (item.studentId || '').slice(0, 128),
+      classId: (item.classId || '').slice(0, 128),
+      teacherId: (item.teacherId || '').slice(0, 128),
+      includeStudentData: Boolean(item.includeStudentData),
+      kopLineStyle: item.kopLineStyle || 'classic_double',
+      signatureScale: clampedScale,
+      openingText: (item.openingText || '').slice(0, 2500),
+      bodyText: (item.bodyText || '').slice(0, 20000),
+      closingText: (item.closingText || '').slice(0, 2500),
+      teacherLabel: (item.teacherLabel || '').slice(0, 120),
+      teacherName: (item.teacherName || '').slice(0, 120),
+      teacherNip: (item.teacherNip || '').slice(0, 40),
+      headmasterTitle: (item.headmasterTitle || '').slice(0, 160),
+      headmasterName: (item.headmasterName || '').slice(0, 120),
+      headmasterNip: (item.headmasterNip || '').slice(0, 40),
+      status: item.status === 'Draft' ? 'Draft' : 'Terbit',
+      issuedByName: safeIssuer.length >= 2 ? safeIssuer : 'Admin PKBM',
+      googleDocId: (item.googleDocId !== undefined ? item.googleDocId : existingItem?.googleDocId || '')
+        .trim()
+        .slice(0, 128) || undefined,
+      googleDocUrl: (item.googleDocUrl !== undefined ? item.googleDocUrl : existingItem?.googleDocUrl || '')
+        .trim()
+        .slice(0, 300) || undefined,
+      ownerUid: existingItem?.ownerUid || uid,
+      accessUids: mergedAccessUids,
+      createdAt: existingItem?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        const docRef = tDoc('issued_documents', id);
+        if (existingItem) {
+          await updateDoc(docRef, {
+            templateId: savedDoc.templateId,
+            documentTitle: savedDoc.documentTitle,
+            documentNumber: savedDoc.documentNumber,
+            city: savedDoc.city,
+            dateLabel: savedDoc.dateLabel,
+            recipientName: savedDoc.recipientName,
+            recipientMeta: savedDoc.recipientMeta,
+            studentId: savedDoc.studentId,
+            classId: savedDoc.classId,
+            teacherId: savedDoc.teacherId,
+            includeStudentData: savedDoc.includeStudentData,
+            kopLineStyle: savedDoc.kopLineStyle,
+            signatureScale: savedDoc.signatureScale,
+            openingText: savedDoc.openingText,
+            bodyText: savedDoc.bodyText,
+            closingText: savedDoc.closingText,
+            teacherLabel: savedDoc.teacherLabel,
+            teacherName: savedDoc.teacherName,
+            teacherNip: savedDoc.teacherNip,
+            headmasterTitle: savedDoc.headmasterTitle,
+            headmasterName: savedDoc.headmasterName,
+            headmasterNip: savedDoc.headmasterNip,
+            status: savedDoc.status,
+            issuedByName: savedDoc.issuedByName,
+            ...(savedDoc.googleDocId ? { googleDocId: savedDoc.googleDocId } : {}),
+            ...(savedDoc.googleDocUrl ? { googleDocUrl: savedDoc.googleDocUrl } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(docRef, {
+            templateId: savedDoc.templateId,
+            documentTitle: savedDoc.documentTitle,
+            documentNumber: savedDoc.documentNumber,
+            city: savedDoc.city,
+            dateLabel: savedDoc.dateLabel,
+            recipientName: savedDoc.recipientName,
+            recipientMeta: savedDoc.recipientMeta,
+            studentId: savedDoc.studentId,
+            classId: savedDoc.classId,
+            teacherId: savedDoc.teacherId,
+            includeStudentData: savedDoc.includeStudentData,
+            kopLineStyle: savedDoc.kopLineStyle,
+            signatureScale: savedDoc.signatureScale,
+            openingText: savedDoc.openingText,
+            bodyText: savedDoc.bodyText,
+            closingText: savedDoc.closingText,
+            teacherLabel: savedDoc.teacherLabel,
+            teacherName: savedDoc.teacherName,
+            teacherNip: savedDoc.teacherNip,
+            headmasterTitle: savedDoc.headmasterTitle,
+            headmasterName: savedDoc.headmasterName,
+            headmasterNip: savedDoc.headmasterNip,
+            status: savedDoc.status,
+            issuedByName: savedDoc.issuedByName,
+            ...(savedDoc.googleDocId ? { googleDocId: savedDoc.googleDocId } : {}),
+            ...(savedDoc.googleDocUrl ? { googleDocUrl: savedDoc.googleDocUrl } : {}),
+            ownerUid: uid,
+            accessUids: savedDoc.accessUids,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existingItem ? OperationType.UPDATE : OperationType.CREATE,
+          `issued_documents/${id}`
+        );
+      }
+    } else {
+      const next = existingItem
+        ? issuedDocuments.map((d) => (d.id === id ? savedDoc : d))
+        : [savedDoc, ...issuedDocuments];
+      setIssuedDocuments(next);
+      persistDemoCache({ issuedDocuments: next });
+    }
+    return savedDoc;
+  };
+
+  const deleteIssuedDocument = async (id: string) => {
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        await deleteDoc(tDoc('issued_documents', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `issued_documents/${id}`);
+      }
+    } else {
+      const next = issuedDocuments.filter((d) => d.id !== id);
+      setIssuedDocuments(next);
+      persistDemoCache({ issuedDocuments: next });
+    }
+  };
+
+  const uploadTuArchiveFile: DataContextValue['uploadTuArchiveFile'] = async (file, onProgress) => {
+    const allowedExt = /\.(pdf|png|jpe?g|webp|doc|docx|xls|xlsx)$/i;
+    if (!allowedExt.test(file.name)) {
+      throw new Error('Format file belum didukung. Gunakan PDF, JPG, PNG, WebP, Word (.docx), atau Excel (.xlsx).');
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      throw new Error('Ukuran file melebihi batas maksimal 20 MB.');
+    }
+
+    onProgress?.(10);
+    const readAsDataUrl = () =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Gagal membaca berkas arsip.'));
+        reader.readAsDataURL(file);
+      });
+
+    if (
+      authMode === 'firebase' &&
+      firebaseUser &&
+      !storageUnavailableRef.current &&
+      (typeof navigator === 'undefined' || navigator.onLine !== false)
+    ) {
+      try {
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const assetRef = storageRef(storage, `tu_archives/${institutionId}/${Date.now()}_${safeName}`);
+        const uploadTask = uploadBytesResumable(assetRef, file);
+        const url = await new Promise<string>((resolve, reject) => {
+          const timeoutId = window.setTimeout(() => {
+            try {
+              uploadTask.cancel();
+            } catch {
+              // Ignore cancel failure
+            }
+            reject(new Error('STORAGE_TIMEOUT'));
+          }, 3000);
+
+          uploadTask.on(
+            'state_changed',
+            (snap) => {
+              if (snap.bytesTransferred > 0) {
+                window.clearTimeout(timeoutId);
+              }
+              const pct =
+                snap.totalBytes > 0 ? Math.round((snap.bytesTransferred / snap.totalBytes) * 90) + 10 : 50;
+              onProgress?.(Math.min(99, pct));
+            },
+            (err) => {
+              window.clearTimeout(timeoutId);
+              reject(err);
+            },
+            async () => {
+              window.clearTimeout(timeoutId);
+              const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+              resolve(downloadUrl);
+            }
+          );
+        });
+        onProgress?.(100);
+        return {
+          fileName: file.name.slice(0, 200),
+          fileMimeType: (file.type || 'application/octet-stream').slice(0, 120),
+          fileSizeBytes: file.size,
+          fileUrl: url,
+        };
+      } catch {
+        storageUnavailableRef.current = true;
+      }
+    }
+
+    onProgress?.(45);
+    const isImageFile = file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (isImageFile) {
+      const compressedImg = await compressImageToDataUrl(file, 1280, 180000);
+      if (compressedImg.length > 760000) {
+        throw new Error(
+          `Gambar "${file.name}" terlalu besar untuk penyimpanan langsung. Gunakan gambar dengan resolusi lebih kecil atau masukkan tautan Google Drive.`
+        );
+      }
+      onProgress?.(100);
+      return {
+        fileName: file.name.slice(0, 200),
+        fileMimeType: compressedImg.startsWith('data:image/webp')
+          ? 'image/webp'
+          : compressedImg.startsWith('data:image/jpeg')
+            ? 'image/jpeg'
+            : (file.type || 'image/jpeg').slice(0, 120),
+        fileSizeBytes: file.size,
+        fileUrl: compressedImg,
+      };
+    }
+
+    const rawDataUrl = await readAsDataUrl();
+    if (rawDataUrl.length > 760000) {
+      throw new Error(
+        `File "${file.name}" melebihi batas ~550 KB untuk penyimpanan langsung tanpa Cloud Storage. Kompres file PDF/Dokumen terlebih dahulu atau tempel tautan Google Drive / Google Docs pada kolom Tautan.`
+      );
+    }
+    onProgress?.(100);
+    return {
+      fileName: file.name.slice(0, 200),
+      fileMimeType: (file.type || 'application/octet-stream').slice(0, 120),
+      fileSizeBytes: file.size,
+      fileUrl: rawDataUrl,
+    };
+  };
+
+  const saveAdminTuTab: DataContextValue['saveAdminTuTab'] = async (item) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+    const cleanName = item.name.trim().slice(0, 60);
+    if (cleanName.length < 2) {
+      throw new Error('Nama tab minimal 2 karakter.');
+    }
+    const id = item.id || makeId('tutab');
+    const existingItem = adminTuTabs.find((t) => t.id === id);
+    const nowIso = new Date().toISOString();
+    const safeCreator = (profile?.name || 'Admin TU').trim().slice(0, 120);
+    const orderIdx =
+      typeof item.orderIndex === 'number'
+        ? Math.min(500, Math.max(0, Math.round(item.orderIndex)))
+        : existingItem?.orderIndex ?? Math.min(500, adminTuTabs.length);
+
+    const savedTab: AdminTuTab = {
+      id,
+      name: cleanName,
+      description: (item.description || '').trim().slice(0, 240),
+      codePrefix: (item.codePrefix || '').trim().toUpperCase().slice(0, 20),
+      orderIndex: orderIdx,
+      createdByName: existingItem?.createdByName || (safeCreator.length >= 2 ? safeCreator : 'Admin TU'),
+      ownerUid: existingItem?.ownerUid || uid,
+      createdAt: existingItem?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        const docRef = tDoc('admin_tu_tabs', id);
+        if (existingItem) {
+          await updateDoc(docRef, {
+            name: savedTab.name,
+            description: savedTab.description,
+            codePrefix: savedTab.codePrefix,
+            orderIndex: savedTab.orderIndex,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(docRef, {
+            name: savedTab.name,
+            description: savedTab.description,
+            codePrefix: savedTab.codePrefix,
+            orderIndex: savedTab.orderIndex,
+            createdByName: savedTab.createdByName,
+            ownerUid: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existingItem ? OperationType.UPDATE : OperationType.CREATE,
+          `admin_tu_tabs/${id}`
+        );
+      }
+    } else {
+      const next = existingItem
+        ? adminTuTabs.map((t) => (t.id === id ? savedTab : t))
+        : [...adminTuTabs, savedTab];
+      setAdminTuTabs(next);
+      persistDemoCache({ adminTuTabs: next });
+    }
+    return savedTab;
+  };
+
+  const deleteAdminTuTab: DataContextValue['deleteAdminTuTab'] = async (tabId) => {
+    const affectedDocs = tuArchives.filter((d) => d.tabId === tabId);
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        // Pindahkan arsip yang sebelumnya berada di tab ini ke 'arsip_lainnya' agar file tidak pernah hilang
+        for (const docItem of affectedDocs) {
+          await updateDoc(tDoc('tu_archives', docItem.id), {
+            tabId: 'arsip_lainnya',
+            tabLabel: 'Arsip Lainnya',
+            archiveType: 'arsip_lainnya',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await deleteDoc(tDoc('admin_tu_tabs', tabId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `admin_tu_tabs/${tabId}`);
+      }
+    } else {
+      const nextTabs = adminTuTabs.filter((t) => t.id !== tabId);
+      const nextArchives = tuArchives.map((d) =>
+        d.tabId === tabId
+          ? { ...d, tabId: 'arsip_lainnya', tabLabel: 'Arsip Lainnya', archiveType: 'arsip_lainnya' as const }
+          : d
+      );
+      setAdminTuTabs(nextTabs);
+      setTuArchives(nextArchives);
+      persistDemoCache({ adminTuTabs: nextTabs, tuArchives: nextArchives });
+    }
+  };
+
+  const saveTuArchiveDocument: DataContextValue['saveTuArchiveDocument'] = async (item) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+    const cleanTitle = (item.title || '').trim().slice(0, 200);
+    if (cleanTitle.length < 2) {
+      throw new Error('Judul / Perihal dokumen minimal 2 karakter.');
+    }
+    const id = item.id || makeId('tuarc');
+    const existingItem = tuArchives.find((d) => d.id === id);
+    const nowIso = new Date().toISOString();
+    const mergedAccessUids = Array.from(
+      new Set(
+        [...(existingItem?.accessUids || []), ...(item.accessUids || []), uid].filter((u) =>
+          /^[a-zA-Z0-9_-]{1,128}$/.test(u)
+        )
+      )
+    ).slice(0, 30);
+
+    const safeTabId = /^[a-zA-Z0-9_-]{1,128}$/.test(item.tabId) ? item.tabId : 'arsip_lainnya';
+    const safeTabLabel = (item.tabLabel || 'Arsip Lainnya').trim().slice(0, 80);
+    const safeUploader = (item.uploadedByName || profile?.name || 'Admin TU').trim().slice(0, 120);
+
+    const savedDoc: TuArchiveDocument = {
+      id,
+      tabId: safeTabId,
+      tabLabel: safeTabLabel.length >= 2 ? safeTabLabel : 'Arsip Lainnya',
+      archiveType: item.archiveType,
+      documentNumber: (item.documentNumber || '').trim().slice(0, 100),
+      title: cleanTitle,
+      documentDate: (item.documentDate || '').trim().slice(0, 20),
+      receivedDate: (item.receivedDate || '').trim().slice(0, 20),
+      counterparty: (item.counterparty || '').trim().slice(0, 180),
+      classification: (item.classification || 'Biasa').trim().slice(0, 80),
+      disposition: (item.disposition || '').trim().slice(0, 300),
+      notes: (item.notes || '').trim().slice(0, 2000),
+      fileName: (item.fileName || '').trim().slice(0, 200),
+      fileMimeType: (item.fileMimeType || '').trim().slice(0, 120),
+      fileSizeBytes: Math.min(25000000, Math.max(0, Number(item.fileSizeBytes || 0))),
+      fileUrl: (item.fileUrl || '').slice(0, 850000),
+      externalLink: (item.externalLink || '').trim().slice(0, 500),
+      status:
+        item.status === 'Perlu Tindak Lanjut' || item.status === 'Selesai'
+          ? item.status
+          : 'Tersimpan',
+      uploadedByName: safeUploader.length >= 2 ? safeUploader : 'Admin TU',
+      ownerUid: existingItem?.ownerUid || uid,
+      accessUids: mergedAccessUids,
+      createdAt: existingItem?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        const docRef = tDoc('tu_archives', id);
+        if (existingItem) {
+          await updateDoc(docRef, {
+            tabId: savedDoc.tabId,
+            tabLabel: savedDoc.tabLabel,
+            archiveType: savedDoc.archiveType,
+            documentNumber: savedDoc.documentNumber,
+            title: savedDoc.title,
+            documentDate: savedDoc.documentDate,
+            receivedDate: savedDoc.receivedDate,
+            counterparty: savedDoc.counterparty,
+            classification: savedDoc.classification,
+            disposition: savedDoc.disposition,
+            notes: savedDoc.notes,
+            fileName: savedDoc.fileName,
+            fileMimeType: savedDoc.fileMimeType,
+            fileSizeBytes: savedDoc.fileSizeBytes,
+            fileUrl: savedDoc.fileUrl,
+            externalLink: savedDoc.externalLink,
+            status: savedDoc.status,
+            uploadedByName: savedDoc.uploadedByName,
+            accessUids: savedDoc.accessUids,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(docRef, {
+            tabId: savedDoc.tabId,
+            tabLabel: savedDoc.tabLabel,
+            archiveType: savedDoc.archiveType,
+            documentNumber: savedDoc.documentNumber,
+            title: savedDoc.title,
+            documentDate: savedDoc.documentDate,
+            receivedDate: savedDoc.receivedDate,
+            counterparty: savedDoc.counterparty,
+            classification: savedDoc.classification,
+            disposition: savedDoc.disposition,
+            notes: savedDoc.notes,
+            fileName: savedDoc.fileName,
+            fileMimeType: savedDoc.fileMimeType,
+            fileSizeBytes: savedDoc.fileSizeBytes,
+            fileUrl: savedDoc.fileUrl,
+            externalLink: savedDoc.externalLink,
+            status: savedDoc.status,
+            uploadedByName: savedDoc.uploadedByName,
+            ownerUid: uid,
+            accessUids: savedDoc.accessUids,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          existingItem ? OperationType.UPDATE : OperationType.CREATE,
+          `tu_archives/${id}`
+        );
+      }
+    } else {
+      const next = existingItem
+        ? tuArchives.map((d) => (d.id === id ? savedDoc : d))
+        : [savedDoc, ...tuArchives];
+      setTuArchives(next);
+      persistDemoCache({ tuArchives: next });
+    }
+    return savedDoc;
+  };
+
+  const deleteTuArchiveDocument: DataContextValue['deleteTuArchiveDocument'] = async (id) => {
+    if (authMode === 'firebase' && firebaseUser) {
+      try {
+        await deleteDoc(tDoc('tu_archives', id));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `tu_archives/${id}`);
+      }
+    } else {
+      const next = tuArchives.filter((d) => d.id !== id);
+      setTuArchives(next);
+      persistDemoCache({ tuArchives: next });
+    }
+  };
+
+  const updateOwnStudentProfile: DataContextValue['updateOwnStudentProfile'] = async (
+    studentId,
+    updates
+  ) => {
+    if (!firebaseUser || !profile) {
+      throw new Error('Sesi login tidak ditemukan. Silakan masuk ulang.');
+    }
+    const cleanFullName = updates.fullName.trim().slice(0, 120);
+    if (cleanFullName.length < 2) {
+      throw new Error('Nama lengkap wajib diisi minimal 2 karakter.');
+    }
+    const cleanNisn = (updates.nisn || '').trim().slice(0, 32);
+    const cleanGender: 'L' | 'P' = updates.gender === 'P' ? 'P' : 'L';
+    const cleanGuardian = (updates.guardianName || '').trim().slice(0, 120);
+    const cleanEmail = (updates.email || '').trim().slice(0, 160);
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Format alamat email tidak valid.');
+    }
+    const cleanPhone = (updates.phone || '').trim().slice(0, 32);
+    const cleanAddress = (updates.address || '').trim().slice(0, 250);
+
+    try {
+      await updateDoc(tDoc('students', studentId), {
+        fullName: cleanFullName,
+        nisn: cleanNisn,
+        gender: cleanGender,
+        guardianName: cleanGuardian,
+        email: cleanEmail,
+        phone: cleanPhone,
+        address: cleanAddress,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `students/${studentId}`);
+    }
+
+    // Sinkronkan nama & email pada dokumen profil akun siswa agar header tetap selaras
+    try {
+      await updateOwnBasicIdentity({
+        name: cleanFullName,
+        email: cleanEmail,
+      });
+    } catch {
+      // Non-fatal: data induk siswa di Firestore sudah berhasil diperbarui
     }
   };
 
@@ -4807,7 +7149,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'question_bank', id);
+        const docRef = tDoc('question_bank', id);
         if (existingItem) {
           await updateDoc(docRef, {
             mapel: saved.mapel.slice(0, 120),
@@ -4851,7 +7193,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteQuestionBankItem = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'question_bank', id));
+        await deleteDoc(tDoc('question_bank', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `question_bank/${id}`);
       }
@@ -4862,10 +7204,17 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const saveExamPackage: DataContextValue['saveExamPackage'] = async (item) => {
+  const saveExamPackage: DataContextValue['saveExamPackage'] = async (item, options) => {
     const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
-    const id = item.id || makeId('exam');
-    const existingItem = exams.find((e) => e.id === id);
+    const requestedId = item.id || makeId('exam');
+    const existingItem = exams.find((e) => e.id === requestedId);
+    const isAdminActor = profile?.role === 'admin' || isBootstrappedAdmin;
+    // Jika guru mengubah/mengirim ulang naskah template milik akun lain (mis. seed Admin),
+    // buat salinan baru milik guru tersebut agar sesuai aturan kepemilikan Firestore & hasil siswa langsung masuk ke akun guru.
+    const canUpdateExisting = Boolean(
+      existingItem && (isAdminActor || existingItem.ownerUid === uid)
+    );
+    const id = canUpdateExisting ? requestedId : item.id && !existingItem ? item.id : makeId('exam');
     const nowIso = new Date().toISOString();
     const safeExamTitle = (() => {
       const t = String(item.title || '').trim();
@@ -4893,21 +7242,75 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     })();
     const safeDuration = Math.max(5, Math.min(300, Number(item.durationMinutes) || 60));
 
+    const cleanTargetClassIds = Array.from(
+      new Set((item.targetClassIds || []).map((c) => String(c || '').trim()).filter(Boolean))
+    );
+    const cleanTargetClassNames = Array.from(
+      new Set(
+        (item.targetClassNames && item.targetClassNames.length > 0
+          ? item.targetClassNames
+          : [safeExamKelas]
+        )
+          .map((c) => String(c || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const distributionScope =
+      item.distributionScope || (cleanTargetClassIds.length > 0 ? 'rombel' : 'paket');
+    const sentOnlineAt = item.isOnlinePublished
+      ? item.sentOnlineAt || (canUpdateExisting ? existingItem?.sentOnlineAt : undefined) || nowIso
+      : canUpdateExisting
+        ? existingItem?.sentOnlineAt
+        : undefined;
+
+    // Sertakan UID guru penyusun & guru mapel di kelas tujuan ke accessUids agar ujian & nilai siswa tampil di Dashboard guru terkait
+    const authorTeacherUid = teachers.find(
+      (t) => t.fullName.trim().toLowerCase() === safeExamAuthor.toLowerCase()
+    )?.ownerUid;
+    const assignedTeacherUids = assignments
+      .filter((a) => {
+        const samePaket = a.paket === item.paket;
+        const sameClass =
+          distributionScope === 'paket'
+            ? samePaket
+            : cleanTargetClassIds.includes(a.classId) ||
+              cleanTargetClassNames.some(
+                (cn) => cn.toLowerCase() === String(a.className || '').trim().toLowerCase()
+              );
+        const sameMapel =
+          String(a.subjectName || '').trim().toLowerCase() === safeExamMapel.toLowerCase();
+        return sameClass && sameMapel;
+      })
+      .map((a) => a.teacherUid);
+
+    const mergedAccessUids = Array.from(
+      new Set(
+        [
+          ...(canUpdateExisting ? existingItem?.accessUids || [] : []),
+          uid,
+          authorTeacherUid,
+          ...assignedTeacherUids,
+        ].filter(Boolean) as string[]
+      )
+    ).slice(0, 30);
+
     const saved: ExamPackage = {
       ...item,
       id,
       title: safeExamTitle,
       kelas: safeExamKelas,
+      targetClassIds: cleanTargetClassIds,
+      targetClassNames: cleanTargetClassNames,
+      distributionScope,
+      sentOnlineAt,
       mapel: safeExamMapel,
       materi: safeExamMateri,
       academicYear: safeExamYear,
       authorName: safeExamAuthor,
       durationMinutes: safeDuration,
-      ownerUid: existingItem?.ownerUid || uid,
-      accessUids: existingItem?.accessUids?.includes(uid)
-        ? existingItem.accessUids
-        : [...(existingItem?.accessUids || []), uid],
-      createdAt: existingItem?.createdAt || nowIso,
+      ownerUid: canUpdateExisting && existingItem ? existingItem.ownerUid : uid,
+      accessUids: mergedAccessUids,
+      createdAt: canUpdateExisting && existingItem ? existingItem.createdAt : nowIso,
       updatedAt: nowIso,
     };
 
@@ -4917,13 +7320,18 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paketBOptionMaps: saved.paketBOptionMaps || {},
       paketCOrder: saved.paketCOrder || [],
       paketCOptionMaps: saved.paketCOptionMaps || {},
+      targetClassIds: saved.targetClassIds || [],
+      targetClassNames: saved.targetClassNames || [],
+      distributionScope: saved.distributionScope || 'rombel',
+      sentOnlineAt: saved.sentOnlineAt || '',
+      scheduledNote: saved.scheduledNote || '',
     }).slice(0, 450000);
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'exams', id);
-        if (existingItem) {
-          await updateDoc(docRef, {
+        const docRef = tDoc('exams', id);
+        if (canUpdateExisting) {
+          const updatePayload: Record<string, unknown> = {
             title: saved.title,
             examType: saved.examType,
             paket: saved.paket,
@@ -4935,7 +7343,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isOnlinePublished: Boolean(saved.isOnlinePublished),
             payloadJson,
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (isAdminActor) {
+            updatePayload.authorName = saved.authorName;
+            updatePayload.accessUids = saved.accessUids;
+          }
+          await updateDoc(docRef, updatePayload);
         } else {
           await setDoc(docRef, {
             title: saved.title,
@@ -4958,22 +7371,56 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
         }
       } catch (err) {
-        handleFirestoreError(err, existingItem ? OperationType.UPDATE : OperationType.CREATE, `exams/${id}`);
+        handleFirestoreError(err, canUpdateExisting ? OperationType.UPDATE : OperationType.CREATE, `exams/${id}`);
       }
     } else {
-      const next = existingItem
+      const next = canUpdateExisting
         ? exams.map((e) => (e.id === id ? saved : e))
         : [saved, ...exams];
       setExams(next);
       persistDemoCache({ exams: next });
     }
+
+    if (options?.announceToStudents && saved.isOnlinePublished) {
+      try {
+        const targetLabel =
+          saved.distributionScope === 'paket'
+            ? `seluruh rombel ${saved.paket}`
+            : (saved.targetClassNames && saved.targetClassNames.length > 0
+                ? saved.targetClassNames.join(', ')
+                : saved.kelas);
+        const typeLabel =
+          saved.examType === 'ASAT'
+            ? 'ASAT (Asesmen Sumatif Akhir Tahun)'
+            : saved.examType === 'UH'
+              ? 'Ulangan Harian (UH)'
+              : saved.examType;
+        const canPin = profile?.role === 'admin' || profile?.role === 'kepala_pkbm' || isBootstrappedAdmin;
+        await addAnnouncement({
+          title: `${saved.examType} Online Siap Dikerjakan: ${saved.mapel} (${saved.paket})`.slice(
+            0,
+            140
+          ),
+          content: `${typeLabel} "${saved.title}" oleh ${saved.authorName} telah dikirim langsung ke ${targetLabel}. Jumlah ${saved.questions.length} butir soal · durasi ${saved.durationMinutes} menit. Silakan buka menu Ujian Online untuk mengerjakan.`.slice(
+            0,
+            1000
+          ),
+          category: 'Akademik',
+          targetRole: 'Murid',
+          isPinned: canPin && saved.examType === 'ASAT',
+        });
+      } catch (announceErr) {
+        console.warn('Pengumuman otomatis ujian online dilewati:', announceErr);
+      }
+    }
+
     return saved;
   };
 
   const deleteExamPackage = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'exams', id));
+        await deleteDoc(tDoc('exams', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `exams/${id}`);
       }
@@ -4989,19 +7436,62 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const id = makeId('sub');
     const nowIso = new Date().toISOString();
     const parentExam = exams.find((ex) => ex.id === item.examId);
+
+    // Sertakan UID guru mapel & guru kelas dari assignments agar jawaban siswa SELALU muncul di akun guru pelaksana (termasuk untuk soal ASAT/template yang dipublikasikan admin)
+    const normStr = (v?: string) => String(v || '').trim().toLowerCase();
+    const examMapelNorm = normStr(parentExam?.mapel);
+    const examAuthorNorm = normStr(parentExam?.authorName);
+    const studentClassNorm = normStr(item.className);
+    const assignmentTeacherUids = assignments
+      .filter((a) => {
+        if (!a.teacherUid) return false;
+        const matchAuthor = Boolean(examAuthorNorm && normStr(a.teacherName) === examAuthorNorm);
+        const matchSubject = Boolean(examMapelNorm && normStr(a.subjectName) === examMapelNorm);
+        const matchClass = Boolean(
+          studentClassNorm &&
+            (normStr(a.className) === studentClassNorm ||
+              normStr(a.className).includes(studentClassNorm) ||
+              studentClassNorm.includes(normStr(a.className)))
+        );
+        const matchPaket = a.paket === item.paket;
+        return matchAuthor || (matchSubject && (matchClass || matchPaket));
+      })
+      .map((a) => a.teacherUid);
+
     const mergedAccess = Array.from(
       new Set(
         [
           ...(item.accessUids || []),
           ...(parentExam?.accessUids || []),
           parentExam?.ownerUid,
+          ...assignmentTeacherUids,
           uid,
         ].filter(Boolean) as string[]
       )
     ).slice(0, 30);
 
+    const safeExamTitle = (String(item.examTitle || '').trim() || 'Ujian Online PKBM').slice(0, 160);
+    const safeStudentName = (() => {
+      const n = String(item.studentName || '').trim();
+      return (n.length >= 2 ? n : 'Warga Belajar').slice(0, 120);
+    })();
+    const safeStudentNis = (String(item.studentNis || '').trim() || '2026000').slice(0, 32);
+    const safeClassName = (String(item.className || '').trim() || item.paket || 'Paket C').slice(0, 80);
+    const safeMaxScore = Math.max(1, Math.min(1000, Number(item.maxScore) || 1));
+    const safeAutoScore = Math.max(0, Math.min(1000, Number(item.autoScore) || 0));
+    const safeEssayScore = Math.max(0, Math.min(1000, Number(item.essayScore) || 0));
+    const safeFinalScore = Math.max(0, Math.min(100, Number(item.finalScore) || 0));
+
     const saved: ExamSubmission = {
       ...item,
+      examTitle: safeExamTitle,
+      studentName: safeStudentName,
+      studentNis: safeStudentNis,
+      className: safeClassName,
+      autoScore: safeAutoScore,
+      essayScore: safeEssayScore,
+      maxScore: safeMaxScore,
+      finalScore: safeFinalScore,
       id,
       studentUid: uid,
       accessUids: mergedAccess,
@@ -5010,28 +7500,56 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (authMode === 'firebase' && firebaseUser) {
+      const createPayload: Record<string, unknown> = {
+        examId: saved.examId,
+        examTitle: saved.examTitle,
+        paketVariant: saved.paketVariant,
+        studentUid: uid,
+        studentName: saved.studentName,
+        studentNis: saved.studentNis,
+        paket: saved.paket,
+        className: saved.className,
+        answersJson: JSON.stringify(saved.answers || {}).slice(0, 200000),
+        essayGradesJson: JSON.stringify(saved.essayGrades || {}).slice(0, 100000),
+        autoScore: saved.autoScore,
+        essayScore: saved.essayScore,
+        maxScore: saved.maxScore,
+        finalScore: saved.finalScore,
+        status: saved.status,
+        accessUids: mergedAccess,
+      };
+      const queueExamOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `exam_submission:${institutionId}:${uid}:${saved.examId}:${saved.id}`,
+          kind: 'exam_submission',
+          institutionId,
+          userUid: uid,
+          collectionName: 'exam_submissions',
+          docId: saved.id,
+          operation: 'create',
+          createPayload,
+          createTimestampFields: ['submittedAt', 'updatedAt'],
+          optimisticRecord: saved,
+          label: `Jawaban Ujian: ${saved.examTitle}`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueExamOffline();
+        return saved;
+      }
+
       try {
-        await setDoc(doc(db, 'exam_submissions', id), {
-          examId: saved.examId,
-          examTitle: saved.examTitle.slice(0, 160),
-          paketVariant: saved.paketVariant,
-          studentUid: uid,
-          studentName: saved.studentName.slice(0, 120),
-          studentNis: saved.studentNis.slice(0, 32),
-          paket: saved.paket,
-          className: saved.className.slice(0, 80),
-          answersJson: JSON.stringify(saved.answers).slice(0, 200000),
-          essayGradesJson: JSON.stringify(saved.essayGrades || {}).slice(0, 100000),
-          autoScore: Number(saved.autoScore),
-          essayScore: Number(saved.essayScore),
-          maxScore: Number(saved.maxScore),
-          finalScore: Number(saved.finalScore),
-          status: saved.status,
-          accessUids: mergedAccess,
+        await setDoc(tDoc('exam_submissions', id), {
+          ...createPayload,
           submittedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueExamOffline();
+          return saved;
+        }
         handleFirestoreError(err, OperationType.CREATE, `exam_submissions/${id}`);
       }
     } else {
@@ -5058,7 +7576,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await updateDoc(doc(db, 'exam_submissions', submissionId), {
+        await updateDoc(tDoc('exam_submissions', submissionId), {
           essayGradesJson: JSON.stringify(essayGrades).slice(0, 100000),
           essayScore,
           finalScore,
@@ -5130,7 +7648,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'attendance_sessions', docId);
+        const docRef = tDoc('attendance_sessions', docId);
         const recordsJson = JSON.stringify(saved.records).slice(0, 150000);
         if (existingItem) {
           await updateDoc(docRef, {
@@ -5189,7 +7707,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteAttendanceSession = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'attendance_sessions', id));
+        await deleteDoc(tDoc('attendance_sessions', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `attendance_sessions/${id}`);
       }
@@ -5279,7 +7797,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'tasks', id);
+        const docRef = tDoc('tasks', id);
         if (existingItem) {
           await updateDoc(docRef, {
             title: saved.title,
@@ -5366,7 +7884,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteTask = async (id: string) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'tasks', id));
+        await deleteDoc(tDoc('tasks', id));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `tasks/${id}`);
       }
@@ -5382,7 +7900,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanTaskId = item.taskId.replace(/[^a-zA-Z0-9_-]/g, '');
     const cleanStudentId = item.studentId.replace(/[^a-zA-Z0-9_-]/g, '');
     const docId = `tsub_${cleanTaskId}_${cleanStudentId}`;
-    const existingItem = taskSubmissions.find((s) => s.id === docId || (s.taskId === item.taskId && s.studentId === item.studentId));
+    const existingItem = mergedTaskSubmissions.find(
+      (s) => s.id === docId || (s.taskId === item.taskId && s.studentId === item.studentId)
+    );
     const nowIso = new Date().toISOString();
     const isLate = Boolean(dueAt) && new Date().getTime() > new Date(dueAt).getTime();
     const status: TaskSubmission['status'] = isLate ? 'Terlambat' : 'Terkumpul';
@@ -5430,42 +7950,76 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (authMode === 'firebase' && firebaseUser) {
+      const updatePayload: Record<string, unknown> = {
+        answerText: saved.answerText,
+        attachmentsJson,
+        status: saved.status,
+        isLate: saved.isLate,
+      };
+      const createPayload: Record<string, unknown> = {
+        taskId: saved.taskId,
+        taskTitle: saved.taskTitle,
+        classId: saved.classId,
+        className: saved.className.slice(0, 80),
+        subjectId: saved.subjectId,
+        subjectName: saved.subjectName.slice(0, 120),
+        studentId: saved.studentId,
+        studentUid: uid,
+        studentName: saved.studentName,
+        studentNis: saved.studentNis,
+        answerText: saved.answerText,
+        attachmentsJson,
+        status: saved.status,
+        isLate: saved.isLate,
+        score: 0,
+        feedback: '',
+        gradedBy: '',
+        gradedAt: '',
+        accessUids: mergedAccess,
+      };
+      const queueTaskOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `task_submission:${institutionId}:${uid}:${saved.id}`,
+          kind: 'task_submission',
+          institutionId,
+          userUid: uid,
+          collectionName: 'task_submissions',
+          docId: saved.id,
+          operation: 'upsert',
+          createPayload,
+          updatePayload,
+          createTimestampFields: ['submittedAt', 'updatedAt'],
+          updateTimestampFields: ['updatedAt'],
+          optimisticRecord: saved,
+          label: `Tugas: ${saved.taskTitle}`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueTaskOffline();
+        return saved;
+      }
+
       try {
-        const docRef = doc(db, 'task_submissions', saved.id);
-        if (existingItem) {
+        const docRef = tDoc('task_submissions', saved.id);
+        const alreadyExistsOnServer = taskSubmissions.some((s) => s.id === saved.id);
+        if (alreadyExistsOnServer) {
           await updateDoc(docRef, {
-            answerText: saved.answerText,
-            attachmentsJson,
-            status: saved.status,
-            isLate: saved.isLate,
+            ...updatePayload,
             updatedAt: serverTimestamp(),
           });
         } else {
           await setDoc(docRef, {
-            taskId: saved.taskId,
-            taskTitle: saved.taskTitle,
-            classId: saved.classId,
-            className: saved.className.slice(0, 80),
-            subjectId: saved.subjectId,
-            subjectName: saved.subjectName.slice(0, 120),
-            studentId: saved.studentId,
-            studentUid: uid,
-            studentName: saved.studentName,
-            studentNis: saved.studentNis,
-            answerText: saved.answerText,
-            attachmentsJson,
-            status: saved.status,
-            isLate: saved.isLate,
-            score: 0,
-            feedback: '',
-            gradedBy: '',
-            gradedAt: '',
-            accessUids: mergedAccess,
+            ...createPayload,
             submittedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
       } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueTaskOffline();
+          return saved;
+        }
         handleFirestoreError(
           err,
           existingItem ? OperationType.UPDATE : OperationType.CREATE,
@@ -5491,7 +8045,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await updateDoc(doc(db, 'task_submissions', submissionId), {
+        await updateDoc(tDoc('task_submissions', submissionId), {
           status: payload.status,
           score: safeScore,
           feedback: payload.feedback.slice(0, 4000),
@@ -5546,7 +8100,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const docRef = doc(db, 'grade_weights', docId);
+        const docRef = tDoc('grade_weights', docId);
         if (existingItem) {
           await updateDoc(docRef, {
             tugas: Number(saved.tugas),
@@ -5623,7 +8177,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await Promise.all(
           savedList.map(async (saved) => {
             const existingItem = gradeRecords.find((g) => g.id === saved.id);
-            const docRef = doc(db, 'grade_records', saved.id);
+            const docRef = tDoc('grade_records', saved.id);
             if (existingItem) {
               await updateDoc(docRef, {
                 tugas: Number(saved.tugas),
@@ -5742,7 +8296,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        const ref = doc(db, 'online_classes', id);
+        const ref = tDoc('online_classes', id);
         if (existing) {
           await updateDoc(ref, {
             title: saved.title,
@@ -5824,7 +8378,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await updateDoc(doc(db, 'online_classes', sessionId), {
+        await updateDoc(tDoc('online_classes', sessionId), {
           status,
           updatedAt: serverTimestamp(),
         });
@@ -5843,7 +8397,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteOnlineClass: DataContextValue['deleteOnlineClass'] = async (sessionId) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await deleteDoc(doc(db, 'online_classes', sessionId));
+        await deleteDoc(tDoc('online_classes', sessionId));
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `online_classes/${sessionId}`);
       }
@@ -5862,7 +8416,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '_');
     const safeSessionId = session.id.replace(/[^a-zA-Z0-9_-]/g, '_');
     const progressId = `olp_${safeSessionId}_${safeUid}`.slice(0, 120);
-    const existing = onlineClassProgress.find(
+    const existing = mergedOnlineClassProgress.find(
       (p) => p.id === progressId || (p.sessionId === session.id && p.studentUid === uid)
     );
     const nowIso = new Date().toISOString();
@@ -5898,38 +8452,71 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (authMode === 'firebase' && firebaseUser) {
+      const updatePayload: Record<string, unknown> = {
+        joinedLive: saved.joinedLive,
+        joinedAt: saved.joinedAt,
+        completedMaterialIds: saved.completedMaterialIds,
+        progressPercent: saved.progressPercent,
+        personalNote: saved.personalNote,
+        studentName: saved.studentName,
+        studentNis: saved.studentNis,
+      };
+      const createPayload: Record<string, unknown> = {
+        sessionId: saved.sessionId,
+        paket: saved.paket,
+        classId: saved.classId,
+        studentId: saved.studentId,
+        studentUid: uid,
+        studentName: saved.studentName,
+        studentNis: saved.studentNis,
+        joinedLive: saved.joinedLive,
+        joinedAt: saved.joinedAt,
+        completedMaterialIds: saved.completedMaterialIds,
+        progressPercent: saved.progressPercent,
+        personalNote: saved.personalNote,
+      };
+      const queueProgressOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `online_class_progress:${institutionId}:${uid}:${saved.id}`,
+          kind: 'online_class_progress',
+          institutionId,
+          userUid: uid,
+          collectionName: 'online_class_progress',
+          docId: saved.id,
+          operation: 'upsert',
+          createPayload,
+          updatePayload,
+          createTimestampFields: ['updatedAt'],
+          updateTimestampFields: ['updatedAt'],
+          optimisticRecord: saved,
+          label: `Progres Kelas Online: ${session.title}`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueProgressOffline();
+        return saved;
+      }
+
       try {
-        const ref = doc(db, 'online_class_progress', saved.id);
+        const ref = tDoc('online_class_progress', saved.id);
         const remoteSnap = await getDoc(ref);
         if (remoteSnap.exists()) {
           await updateDoc(ref, {
-            joinedLive: saved.joinedLive,
-            joinedAt: saved.joinedAt,
-            completedMaterialIds: saved.completedMaterialIds,
-            progressPercent: saved.progressPercent,
-            personalNote: saved.personalNote,
-            studentName: saved.studentName,
-            studentNis: saved.studentNis,
+            ...updatePayload,
             updatedAt: serverTimestamp(),
           });
         } else {
           await setDoc(ref, {
-            sessionId: saved.sessionId,
-            paket: saved.paket,
-            classId: saved.classId,
-            studentId: saved.studentId,
-            studentUid: uid,
-            studentName: saved.studentName,
-            studentNis: saved.studentNis,
-            joinedLive: saved.joinedLive,
-            joinedAt: saved.joinedAt,
-            completedMaterialIds: saved.completedMaterialIds,
-            progressPercent: saved.progressPercent,
-            personalNote: saved.personalNote,
+            ...createPayload,
             updatedAt: serverTimestamp(),
           });
         }
       } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueProgressOffline();
+          return saved;
+        }
         handleFirestoreError(err, OperationType.WRITE, `online_class_progress/${saved.id}`);
       }
     } else {
@@ -5966,19 +8553,47 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (authMode === 'firebase' && firebaseUser) {
+      const createPayload: Record<string, unknown> = {
+        sessionId: saved.sessionId,
+        paket: saved.paket,
+        authorUid: uid,
+        authorName: saved.authorName,
+        authorRole: saved.authorRole,
+        message: saved.message,
+        isPinned: saved.isPinned,
+      };
+      const queueCommentOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `online_class_comment_add:${institutionId}:${uid}:${id}`,
+          kind: 'online_class_comment_add',
+          institutionId,
+          userUid: uid,
+          collectionName: 'online_class_comments',
+          docId: id,
+          operation: 'create',
+          createPayload,
+          createTimestampFields: ['createdAt', 'updatedAt'],
+          optimisticRecord: saved,
+          label: `Diskusi Kelas: ${session.title}`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueCommentOffline();
+        return saved;
+      }
+
       try {
-        await setDoc(doc(db, 'online_class_comments', id), {
-          sessionId: saved.sessionId,
-          paket: saved.paket,
-          authorUid: uid,
-          authorName: saved.authorName,
-          authorRole: saved.authorRole,
-          message: saved.message,
-          isPinned: saved.isPinned,
+        await setDoc(tDoc('online_class_comments', id), {
+          ...createPayload,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueCommentOffline();
+          return saved;
+        }
         handleFirestoreError(err, OperationType.CREATE, `online_class_comments/${id}`);
       }
     } else {
@@ -5996,7 +8611,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     if (authMode === 'firebase' && firebaseUser) {
       try {
-        await updateDoc(doc(db, 'online_class_comments', commentId), {
+        await updateDoc(tDoc('online_class_comments', commentId), {
           isPinned: nextPinned,
           updatedAt: serverTimestamp(),
         });
@@ -6014,9 +8629,36 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const deleteOnlineClassComment: DataContextValue['deleteOnlineClassComment'] = async (commentId) => {
     if (authMode === 'firebase' && firebaseUser) {
+      const cancelledLocal = await cancelPendingMutationByDedupeKey(
+        `online_class_comment_add:${institutionId}:${firebaseUser.uid}:${commentId}`
+      );
+      if (cancelledLocal) return;
+
+      const queueDeleteOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `online_class_comment_delete:${institutionId}:${firebaseUser.uid}:${commentId}`,
+          kind: 'online_class_comment_delete',
+          institutionId,
+          userUid: firebaseUser.uid,
+          collectionName: 'online_class_comments',
+          docId: commentId,
+          operation: 'delete',
+          label: 'Hapus Komentar Diskusi',
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueDeleteOffline();
+        return;
+      }
+
       try {
-        await deleteDoc(doc(db, 'online_class_comments', commentId));
+        await deleteDoc(tDoc('online_class_comments', commentId));
       } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueDeleteOffline();
+          return;
+        }
         handleFirestoreError(err, OperationType.DELETE, `online_class_comments/${commentId}`);
       }
     } else {
@@ -6024,6 +8666,390 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setOnlineClassComments(next);
       persistDemoCache({ onlineClassComments: next });
     }
+  };
+
+  const sendDirectMessage: DataContextValue['sendDirectMessage'] = async (payload) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_user';
+    const id = makeId('dm');
+    const nowIso = new Date().toISOString();
+    const safeParticipants = Array.from(
+      new Set(
+        [uid, payload.recipientUid, ...payload.participantUids]
+          .map((u) => String(u || '').trim())
+          .filter((u) => /^[a-zA-Z0-9_-]{1,128}$/.test(u))
+      )
+    ).slice(0, 20);
+    const safeRecipientUid = /^[a-zA-Z0-9_-]{1,128}$/.test(payload.recipientUid)
+      ? payload.recipientUid
+      : 'staff_admin';
+    const safeThreadId = /^[a-zA-Z0-9_-]{1,128}$/.test(payload.threadId)
+      ? payload.threadId
+      : `dm_${id}`;
+    const safeSenderName = (profile?.name || 'Pengguna SIAKAD').trim().slice(0, 120) || 'Pengguna';
+    const safeRecipientName = (payload.recipientName || 'Penerima').trim().slice(0, 120) || 'Penerima';
+
+    const saved: DirectMessage = {
+      id,
+      threadId: safeThreadId,
+      senderUid: uid,
+      senderName: safeSenderName.length >= 2 ? safeSenderName : 'Pengguna',
+      senderRole: profile?.role || 'murid',
+      recipientUid: safeRecipientUid,
+      recipientName: safeRecipientName.length >= 2 ? safeRecipientName : 'Penerima',
+      recipientRole: payload.recipientRole,
+      participantUids: safeParticipants.length > 0 ? safeParticipants : [uid],
+      studentId: String(payload.studentId || '').slice(0, 128),
+      teacherId: String(payload.teacherId || '').slice(0, 128),
+      className: String(payload.className || '').slice(0, 80),
+      paket: payload.paket || 'Paket C',
+      topic: payload.topic || 'Umum',
+      contextTitle: String(payload.contextTitle || '').slice(0, 160),
+      message: payload.message.trim().slice(0, 2000),
+      isRead: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (authMode === 'firebase' && firebaseUser) {
+      const createPayload: Record<string, unknown> = {
+        threadId: saved.threadId,
+        senderUid: uid,
+        senderName: saved.senderName,
+        senderRole: saved.senderRole,
+        recipientUid: saved.recipientUid,
+        recipientName: saved.recipientName,
+        recipientRole: saved.recipientRole,
+        participantUids: saved.participantUids,
+        studentId: saved.studentId,
+        teacherId: saved.teacherId,
+        className: saved.className,
+        paket: saved.paket,
+        topic: saved.topic,
+        contextTitle: saved.contextTitle,
+        message: saved.message,
+        isRead: false,
+      };
+
+      const queueDirectMessageOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `direct_message_add:${institutionId}:${uid}:${id}`,
+          kind: 'direct_message_add',
+          institutionId,
+          userUid: uid,
+          collectionName: 'direct_messages',
+          docId: id,
+          operation: 'create',
+          createPayload,
+          createTimestampFields: ['createdAt', 'updatedAt'],
+          optimisticRecord: saved,
+          label: `Pesan ke ${saved.recipientName}`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueDirectMessageOffline();
+        return saved;
+      }
+
+      try {
+        await setDoc(tDoc('direct_messages', id), {
+          ...createPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueDirectMessageOffline();
+          return saved;
+        }
+        handleFirestoreError(err, OperationType.CREATE, `direct_messages/${id}`);
+      }
+    } else {
+      const next = [...directMessages, saved];
+      setDirectMessages(next);
+      persistDemoCache({ directMessages: next });
+    }
+
+    return saved;
+  };
+
+  const markThreadMessagesRead: DataContextValue['markThreadMessagesRead'] = async (threadId) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_user';
+    const unreadTargets = directMessages.filter(
+      (m) => m.threadId === threadId && !m.isRead && m.senderUid !== uid
+    );
+    if (unreadTargets.length === 0) return;
+
+    if (authMode === 'firebase' && firebaseUser) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      await Promise.all(
+        unreadTargets.map((m) =>
+          updateDoc(tDoc('direct_messages', m.id), {
+            isRead: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {})
+        )
+      );
+    } else {
+      const idSet = new Set(unreadTargets.map((m) => m.id));
+      const next = directMessages.map((m) =>
+        idSet.has(m.id) ? { ...m, isRead: true, updatedAt: new Date().toISOString() } : m
+      );
+      setDirectMessages(next);
+      persistDemoCache({ directMessages: next });
+    }
+  };
+
+  const deleteDirectMessage: DataContextValue['deleteDirectMessage'] = async (messageId) => {
+    if (authMode === 'firebase' && firebaseUser) {
+      const cancelledLocal = await cancelPendingMutationByDedupeKey(
+        `direct_message_add:${institutionId}:${firebaseUser.uid}:${messageId}`
+      );
+      if (cancelledLocal) return;
+
+      const queueDeleteOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `direct_message_delete:${institutionId}:${firebaseUser.uid}:${messageId}`,
+          kind: 'direct_message_delete',
+          institutionId,
+          userUid: firebaseUser.uid,
+          collectionName: 'direct_messages',
+          docId: messageId,
+          operation: 'delete',
+          label: 'Hapus Pesan Chat',
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueDeleteOffline();
+        return;
+      }
+
+      try {
+        await deleteDoc(tDoc('direct_messages', messageId));
+      } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueDeleteOffline();
+          return;
+        }
+        handleFirestoreError(err, OperationType.DELETE, `direct_messages/${messageId}`);
+      }
+    } else {
+      const next = directMessages.filter((m) => m.id !== messageId);
+      setDirectMessages(next);
+      persistDemoCache({ directMessages: next });
+    }
+  };
+
+  const saveMonthlyProgressLog: DataContextValue['saveMonthlyProgressLog'] = async (item) => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_guru_01';
+    const id = item.id || makeId('mpl');
+    const existingItem = mergedMonthlyProgressLogs.find((l) => l.id === id);
+    const nowIso = new Date().toISOString();
+
+    const cleanMonthKey = /^\d{4}-\d{2}$/.test(String(item.monthKey || '').trim())
+      ? String(item.monthKey).trim()
+      : `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+    const cleanSummary = String(item.summaryNote || '').trim().slice(0, 3000);
+    if (cleanSummary.length < 3) {
+      throw new Error('Catatan progres aktivitas minimal 3 karakter.');
+    }
+    const cleanFollowUp = String(item.followUpPlan || '').trim().slice(0, 1500);
+    const cleanStudentName = String(item.studentName || 'Warga Belajar').trim().slice(0, 120);
+    const cleanTeacherName = String(
+      item.teacherName || profile?.name || 'Tutor PKBM'
+    ).trim().slice(0, 120);
+    const cleanSubjectName = String(item.subjectName || 'Semua Mata Pelajaran').trim().slice(0, 120);
+    const cleanClassName = String(item.className || item.paket).trim().slice(0, 80);
+    const cleanProgress = Math.min(100, Math.max(0, Math.round(Number(item.progressPercent) || 0)));
+
+    const classTeacherUids = assignments
+      .filter((a) => a.classId === item.classId && a.teacherUid)
+      .map((a) => a.teacherUid);
+    const mergedAccess = Array.from(
+      new Set(
+        [
+          ...(existingItem?.accessUids || []),
+          uid,
+          ...classTeacherUids,
+        ].filter(Boolean)
+      )
+    ).slice(0, 30);
+
+    const savedLog: MonthlyActivityProgressLog = {
+      id,
+      monthKey: cleanMonthKey,
+      studentId: String(item.studentId || '').trim().slice(0, 128),
+      studentUid: String(item.studentUid || '').trim().slice(0, 128),
+      studentName: cleanStudentName.length >= 2 ? cleanStudentName : 'Warga Belajar',
+      studentNis: String(item.studentNis || '').trim().slice(0, 32),
+      paket: item.paket,
+      classId: String(item.classId || '').trim().slice(0, 128),
+      className: cleanClassName,
+      subjectName: cleanSubjectName,
+      category: item.category,
+      progressPercent: cleanProgress,
+      summaryNote: cleanSummary,
+      followUpPlan: cleanFollowUp,
+      teacherId: String(item.teacherId || profile?.linkedEntityId || '').trim().slice(0, 128),
+      teacherName: cleanTeacherName.length >= 2 ? cleanTeacherName : 'Tutor PKBM',
+      ownerUid: existingItem?.ownerUid || uid,
+      accessUids: mergedAccess,
+      createdAt: existingItem?.createdAt || nowIso,
+      updatedAt: nowIso,
+      localSyncState: 'pending',
+    };
+
+    // 1. Selalu simpan terlebih dahulu ke IndexedDB lokal agar data 100% aman meskipun koneksi terputus
+    await putLocalMonthlyProgressLog(institutionId, savedLog, 'pending');
+    setMonthlyProgressLogs((prev) => {
+      const exists = prev.some((l) => l.id === id);
+      const next = exists ? prev.map((l) => (l.id === id ? savedLog : l)) : [savedLog, ...prev];
+      return next.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    });
+
+    if (authMode === 'firebase' && firebaseUser) {
+      const createPayload = {
+        monthKey: savedLog.monthKey,
+        studentId: savedLog.studentId,
+        studentUid: savedLog.studentUid,
+        studentName: savedLog.studentName,
+        studentNis: savedLog.studentNis,
+        paket: savedLog.paket,
+        classId: savedLog.classId,
+        className: savedLog.className,
+        subjectName: savedLog.subjectName,
+        category: savedLog.category,
+        progressPercent: savedLog.progressPercent,
+        summaryNote: savedLog.summaryNote,
+        followUpPlan: savedLog.followUpPlan,
+        teacherId: savedLog.teacherId,
+        teacherName: savedLog.teacherName,
+        ownerUid: savedLog.ownerUid,
+        accessUids: savedLog.accessUids,
+      };
+      const updatePayload = {
+        monthKey: savedLog.monthKey,
+        subjectName: savedLog.subjectName,
+        category: savedLog.category,
+        progressPercent: savedLog.progressPercent,
+        summaryNote: savedLog.summaryNote,
+        followUpPlan: savedLog.followUpPlan,
+        teacherName: savedLog.teacherName,
+        accessUids: savedLog.accessUids,
+      };
+
+      const queueOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `monthly_progress_upsert:${institutionId}:${firebaseUser.uid}:${id}`,
+          kind: 'monthly_progress_upsert',
+          institutionId,
+          userUid: firebaseUser.uid,
+          collectionName: 'monthly_progress_logs',
+          docId: id,
+          operation: existingItem ? 'upsert' : 'create',
+          createPayload,
+          updatePayload,
+          createTimestampFields: ['createdAt', 'updatedAt'],
+          updateTimestampFields: ['updatedAt'],
+          optimisticRecord: savedLog,
+          label: `Progres Bulanan ${savedLog.studentName} (${savedLog.monthKey})`,
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueOffline();
+        return { log: savedLog, savedOffline: true };
+      }
+
+      try {
+        const docRef = tDoc('monthly_progress_logs', id);
+        if (existingItem && existingItem.localSyncState === 'synced') {
+          await updateDoc(docRef, {
+            ...updatePayload,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(docRef, {
+            ...createPayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        const syncedLog: MonthlyActivityProgressLog = { ...savedLog, localSyncState: 'synced' };
+        await putLocalMonthlyProgressLog(institutionId, syncedLog, 'synced');
+        setMonthlyProgressLogs((prev) =>
+          prev.map((l) => (l.id === id ? syncedLog : l))
+        );
+        return { log: syncedLog, savedOffline: false };
+      } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueOffline();
+          return { log: savedLog, savedOffline: true };
+        }
+        handleFirestoreError(
+          err,
+          existingItem ? OperationType.UPDATE : OperationType.CREATE,
+          `monthly_progress_logs/${id}`
+        );
+      }
+    }
+
+    // Demo mode: data tersimpan permanen di IndexedDB
+    const localDone: MonthlyActivityProgressLog = { ...savedLog, localSyncState: 'synced' };
+    await putLocalMonthlyProgressLog(institutionId, localDone, 'synced');
+    setMonthlyProgressLogs((prev) =>
+      prev.map((l) => (l.id === id ? localDone : l))
+    );
+    return { log: localDone, savedOffline: false };
+  };
+
+  const deleteMonthlyProgressLog: DataContextValue['deleteMonthlyProgressLog'] = async (logId) => {
+    setMonthlyProgressLogs((prev) => prev.filter((l) => l.id !== logId));
+
+    if (authMode === 'firebase' && firebaseUser) {
+      const cancelledUnsynced = await cancelPendingMutationByDedupeKey(
+        `monthly_progress_upsert:${institutionId}:${firebaseUser.uid}:${logId}`
+      );
+      if (cancelledUnsynced) {
+        await markLocalMonthlyProgressDeleted(institutionId, logId, true);
+        return { deletedOffline: true };
+      }
+
+      const queueDeleteOffline = async () => {
+        await markLocalMonthlyProgressDeleted(institutionId, logId, false);
+        await enqueueOfflineMutation({
+          dedupeKey: `monthly_progress_delete:${institutionId}:${firebaseUser.uid}:${logId}`,
+          kind: 'monthly_progress_delete',
+          institutionId,
+          userUid: firebaseUser.uid,
+          collectionName: 'monthly_progress_logs',
+          docId: logId,
+          operation: 'delete',
+          label: 'Hapus Catatan Progres Bulanan',
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueDeleteOffline();
+        return { deletedOffline: true };
+      }
+
+      try {
+        await deleteDoc(tDoc('monthly_progress_logs', logId));
+        await markLocalMonthlyProgressDeleted(institutionId, logId, true);
+        return { deletedOffline: false };
+      } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueDeleteOffline();
+          return { deletedOffline: true };
+        }
+        handleFirestoreError(err, OperationType.DELETE, `monthly_progress_logs/${logId}`);
+      }
+    }
+
+    await markLocalMonthlyProgressDeleted(institutionId, logId, true);
+    return { deletedOffline: false };
   };
 
   const saveActivityGalleryPhoto: DataContextValue['saveActivityGalleryPhoto'] = async (
@@ -6048,7 +9074,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nowIso = new Date().toISOString();
 
     if (authMode === 'firebase' && firebaseUser) {
-      await setDoc(doc(db, 'gallery_photos', slotId), {
+      await setDoc(tDoc('gallery_photos', slotId), {
         slotIndex,
         title: cleanTitle,
         caption: cleanCaption,
@@ -6086,12 +9112,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!fallback) return;
 
     if (authMode === 'firebase' && firebaseUser) {
-      await deleteDoc(doc(db, 'gallery_photos', slotId)).catch(() => {});
+      await deleteDoc(tDoc('gallery_photos', slotId)).catch(() => {});
     }
 
     setActivityGalleryPhotos((prev) => {
       const next = prev.map((item) => (item.id === slotId ? fallback : item));
-      writeCachedPublicGalleryPhotos(next);
+      writeCachedPublicGalleryPhotos(next, institutionId);
       return next;
     });
   };
@@ -6107,10 +9133,38 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (authMode === 'firebase' && firebaseUser) {
-      await updateDoc(doc(db, 'users', uid), {
-        avatarUrl: cleanUrl,
-        updatedAt: serverTimestamp(),
-      });
+      const queueAvatarOffline = async () => {
+        await enqueueOfflineMutation({
+          dedupeKey: `profile_avatar:${institutionId}:${firebaseUser.uid}:${uid}`,
+          kind: 'profile_avatar',
+          institutionId,
+          userUid: firebaseUser.uid,
+          collectionName: 'users',
+          docId: uid,
+          operation: 'update',
+          updatePayload: { avatarUrl: cleanUrl },
+          updateTimestampFields: ['updatedAt'],
+          optimisticRecord: { uid, avatarUrl: cleanUrl },
+          label: 'Pembaruan Foto Profil',
+        });
+      };
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await queueAvatarOffline();
+      } else {
+        try {
+          await updateDoc(tDoc('users', uid), {
+            avatarUrl: cleanUrl,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          if (isLikelyOfflineError(err)) {
+            await queueAvatarOffline();
+          } else {
+            throw err;
+          }
+        }
+      }
     }
 
     setAccounts((prev) =>
@@ -6122,8 +9176,441 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
+  const restoreTeacherExamDraftsAndAccess: DataContextValue['restoreTeacherExamDraftsAndAccess'] =
+    async () => {
+      const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+      const seedData = buildSeedState(uid, institutionId);
+      const seedExamsList = seedData.exams || [];
+      let restoredDrafts = 0;
+      let restoredPublished = 0;
+      let syncedAccessCount = 0;
+
+      if (authMode !== 'firebase' || !firebaseUser) {
+        const existingIds = new Set(exams.map((e) => e.id));
+        const missing = seedExamsList.filter((ex) => !existingIds.has(ex.id));
+        if (missing.length > 0) {
+          const next = [...missing, ...exams];
+          setExams(next);
+          persistDemoCache({ exams: next });
+          restoredDrafts = missing.filter((m) => !m.isOnlinePublished).length;
+          restoredPublished = missing.filter((m) => m.isOnlinePublished).length;
+        }
+        return { restoredDrafts, restoredPublished, syncedAccessCount };
+      }
+
+      const [usersSnap, teachersSnap] = await Promise.all([
+        isBootstrappedAdmin ? getDocs(tCol('users')).catch(() => null) : Promise.resolve(null),
+        getDocs(tCol('teachers')).catch(() => null),
+      ]);
+      const norm = (v?: unknown) => String(v || '').trim().toLowerCase();
+      const teacherUidByName = new Map<string, string>();
+      teachersSnap?.docs.forEach((d) => {
+        const td = d.data();
+        if (td.fullName && td.ownerUid) {
+          teacherUidByName.set(norm(td.fullName), String(td.ownerUid));
+        }
+      });
+      usersSnap?.docs.forEach((d) => {
+        const ud = d.data();
+        if (ud.role === 'guru' && ud.name) {
+          teacherUidByName.set(norm(ud.name), String(ud.uid || d.id));
+        }
+      });
+
+      const isTeacherOnly = !isBootstrappedAdmin && profile?.role === 'guru';
+      const currentTeacherNameNorm = norm(profile?.name);
+
+      for (const ex of seedExamsList) {
+        if (isTeacherOnly) {
+          const authorNorm = norm(ex.authorName);
+          const matchesMe =
+            currentTeacherNameNorm &&
+            (authorNorm === currentTeacherNameNorm ||
+              authorNorm.includes(currentTeacherNameNorm) ||
+              currentTeacherNameNorm.includes(authorNorm));
+          if (!matchesMe) continue;
+        }
+
+        const ref = tDoc('exams', ex.id);
+        const snap = await getDoc(ref).catch(() => null);
+        if (snap && snap.exists()) continue;
+
+        const authorNorm = norm(ex.authorName);
+        const matchedTeacherUid =
+          teacherUidByName.get(authorNorm) ||
+          Array.from(teacherUidByName.entries()).find(
+            ([name]) => name && (authorNorm.includes(name) || name.includes(authorNorm))
+          )?.[1];
+        const accessList = Array.from(
+          new Set([uid, matchedTeacherUid, ex.ownerUid].filter(Boolean) as string[])
+        ).slice(0, 30);
+
+        await setDoc(ref, {
+          title: ex.title,
+          examType: ex.examType,
+          paket: ex.paket,
+          kelas: ex.kelas,
+          mapel: ex.mapel,
+          materi: ex.materi,
+          academicYear: ex.academicYear,
+          semester: ex.semester,
+          durationMinutes: ex.durationMinutes,
+          hasPaketB: ex.hasPaketB,
+          isOnlinePublished: ex.isOnlinePublished,
+          payloadJson: JSON.stringify({
+            questions: ex.questions,
+            paketBOrder: ex.paketBOrder || [],
+            paketBOptionMaps: ex.paketBOptionMaps || {},
+            paketCOrder: ex.paketCOrder || [],
+            paketCOptionMaps: ex.paketCOptionMaps || {},
+            targetClassIds: ex.targetClassIds || [],
+            targetClassNames: ex.targetClassNames || (ex.kelas ? [ex.kelas] : []),
+            distributionScope: ex.distributionScope || 'rombel',
+            sentOnlineAt: ex.isOnlinePublished ? ex.sentOnlineAt || ex.createdAt : '',
+            scheduledNote: ex.scheduledNote || '',
+          }),
+          authorName: ex.authorName,
+          ownerUid: uid,
+          accessUids: accessList,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+
+        if (ex.isOnlinePublished) restoredPublished++;
+        else restoredDrafts++;
+      }
+
+      if (isBootstrappedAdmin) {
+        const repaired = await repairAllAccountLoginsAndLinks({
+          adminUid: uid,
+          institutionId,
+        }).catch(() => null);
+        if (repaired) {
+          syncedAccessCount = repaired.syncedExamDrafts;
+        }
+      }
+
+      return { restoredDrafts, restoredPublished, syncedAccessCount };
+    };
+
+  const cleanupDemoAccountsSubjectsAndClasses: DataContextValue['cleanupDemoAccountsSubjectsAndClasses'] =
+    async () => {
+      const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+      let deletedAccounts = 0;
+      let deletedSubjects = 0;
+      let deletedClasses = 0;
+      let deletedTeachers = 0;
+      let deletedStudents = 0;
+      let deletedAssignments = 0;
+
+      if (authMode !== 'firebase' || !firebaseUser || !isBootstrappedAdmin) {
+        return {
+          deletedAccounts,
+          deletedSubjects,
+          deletedClasses,
+          deletedTeachers,
+          deletedStudents,
+          deletedAssignments,
+        };
+      }
+
+      const norm = (val?: unknown) => String(val || '').trim().toLowerCase();
+      const canonicalClassIds = new Set(CIPANAS_CLASSES.map((c) => c.id));
+
+      const [usersSnap, subjectsSnap, classesSnap, teachersSnap, studentsSnap, assignmentsSnap] =
+        await Promise.all([
+          getDocs(tCol('users')).catch(() => null),
+          getDocs(query(tCol('subjects'), where('status', 'in', ['Aktif', 'Arsip']))).catch(
+            () => null
+          ),
+          getDocs(query(tCol('classes'), where('status', 'in', ['Aktif', 'Arsip']))).catch(
+            () => null
+          ),
+          getDocs(tCol('teachers')).catch(() => null),
+          getDocs(tCol('students')).catch(() => null),
+          getDocs(query(tCol('assignments'), where('status', 'in', ['Aktif', 'Selesai']))).catch(
+            () => null
+          ),
+        ]);
+
+      const deleteOps: Array<Promise<unknown>> = [];
+      const deletedSubjectIds = new Set<string>();
+      const deletedClassIds = new Set<string>();
+      const deletedTeacherIds = new Set<string>();
+      const activeNonDemoUserUids = new Set<string>();
+
+      // 1. Hapus semua akun DEMO (kecuali akun Admin yang sedang login!)
+      usersSnap?.docs.forEach((uDoc) => {
+        const d = uDoc.data();
+        const docUid = String(d.uid || uDoc.id);
+        if (docUid === uid || uDoc.id === uid) {
+          activeNonDemoUserUids.add(docUid);
+          if (institutionId === 'annur_karisma' && isDemoTextLabel(String(d.name || ''))) {
+            const officialAdminName = 'Admin PKBM Annur Karisma';
+            deleteOps.push(
+              updateDoc(uDoc.ref, {
+                name: officialAdminName,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {})
+            );
+            deleteOps.push(
+              updateDoc(tDoc('login_card_credentials', docUid), {
+                name: officialAdminName,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {})
+            );
+          }
+          return;
+        }
+        const isDemoAcc = isDemoAccountRecord({
+          uid: docUid,
+          username: typeof d.username === 'string' ? d.username : '',
+          name: typeof d.name === 'string' ? d.name : '',
+          classLabel: typeof d.classLabel === 'string' ? d.classLabel : '',
+          internalEmail: typeof d.internalEmail === 'string' ? d.internalEmail : '',
+        });
+        if (!isDemoAcc) {
+          activeNonDemoUserUids.add(docUid);
+          return;
+        }
+        const uname = normalizeUsername(String(d.username || ''));
+        deleteOps.push(deleteDoc(uDoc.ref).catch(() => {}));
+        if (uname) {
+          deleteOps.push(deleteDoc(tDoc('account_lookups', uname)).catch(() => {}));
+        }
+        if (typeof d.activationToken === 'string' && d.activationToken) {
+          deleteOps.push(
+            deleteDoc(tDoc('pending_activations', d.activationToken)).catch(() => {})
+          );
+        }
+        deleteOps.push(deleteDoc(tDoc('login_card_credentials', docUid)).catch(() => {}));
+        deletedAccounts++;
+      });
+
+      // 2. Hapus semua MAPEL DEMO
+      subjectsSnap?.docs.forEach((sDoc) => {
+        const d = sDoc.data();
+        const isDemoSubj = isDemoSubjectRecord({
+          id: sDoc.id,
+          code: typeof d.code === 'string' ? d.code : '',
+          name: typeof d.name === 'string' ? d.name : '',
+        });
+        if (!isDemoSubj) return;
+        deletedSubjectIds.add(sDoc.id);
+        deleteOps.push(deleteDoc(sDoc.ref).catch(() => {}));
+        deletedSubjects++;
+      });
+
+      // 3. Hapus semua ROMBEL DEMO & rombel placeholder lama (di luar 9 rombel resmi Cipanas)
+      classesSnap?.docs.forEach((cDoc) => {
+        const d = cDoc.data();
+        const nameLower = norm(d.name);
+        if (institutionId === 'annur_karisma' && canonicalClassIds.has(cDoc.id)) {
+          return;
+        }
+        const isDemoCls =
+          isDemoClassRecord({
+            id: cDoc.id,
+            name: typeof d.name === 'string' ? d.name : '',
+          }) ||
+          (institutionId === 'annur_karisma' &&
+            (LEGACY_PLACEHOLDER_CLASS_IDS.has(cDoc.id) ||
+              LEGACY_PLACEHOLDER_CLASS_NAMES.has(nameLower)));
+        if (!isDemoCls) return;
+        deletedClassIds.add(cDoc.id);
+        deleteOps.push(deleteDoc(cDoc.ref).catch(() => {}));
+        deletedClasses++;
+      });
+
+      // 4. Hapus guru dummy/demo yang tidak tertaut ke akun login real
+      teachersSnap?.docs.forEach((tDocSnap) => {
+        const d = tDocSnap.data();
+        const fullName = String(d.fullName || '');
+        const ownerUid = String(d.ownerUid || '');
+        if (activeNonDemoUserUids.has(ownerUid)) return;
+        const isDemoTeacher =
+          isDemoTextLabel(fullName) ||
+          isDemoTextLabel(String(d.nip || '')) ||
+          (institutionId === 'annur_karisma' && isLegacyDummyTeacherName(fullName));
+        if (!isDemoTeacher) return;
+        deletedTeacherIds.add(tDocSnap.id);
+        deleteOps.push(deleteDoc(tDocSnap.ref).catch(() => {}));
+        deletedTeachers++;
+      });
+
+      // 5. Hapus murid demo yang tidak tertaut ke akun login real
+      studentsSnap?.docs.forEach((stDocSnap) => {
+        const d = stDocSnap.data();
+        const fullName = String(d.fullName || '');
+        const nis = String(d.nis || '');
+        const ownerUid = String(d.ownerUid || '');
+        if (activeNonDemoUserUids.has(ownerUid)) return;
+        const isDemoStudent = isDemoTextLabel(fullName) || isDemoTextLabel(nis);
+        if (!isDemoStudent) return;
+        deleteOps.push(deleteDoc(stDocSnap.ref).catch(() => {}));
+        deletedStudents++;
+      });
+
+      // 6. Hapus penugasan / jadwal yang mengarah ke mapel, rombel, atau guru demo yang dihapus
+      assignmentsSnap?.docs.forEach((aDocSnap) => {
+        const d = aDocSnap.data();
+        const refsDeleted =
+          deletedSubjectIds.has(String(d.subjectId || '')) ||
+          deletedClassIds.has(String(d.classId || '')) ||
+          deletedTeacherIds.has(String(d.teacherId || '')) ||
+          isDemoTextLabel(String(d.subjectName || '')) ||
+          isDemoTextLabel(String(d.className || '')) ||
+          isDemoTextLabel(String(d.teacherName || ''));
+        if (!refsDeleted) return;
+        deleteOps.push(deleteDoc(aDocSnap.ref).catch(() => {}));
+        deletedAssignments++;
+      });
+
+      if (deleteOps.length > 0) {
+        await Promise.all(deleteOps);
+      }
+
+      return {
+        deletedAccounts,
+        deletedSubjects,
+        deletedClasses,
+        deletedTeachers,
+        deletedStudents,
+        deletedAssignments,
+      };
+    };
+
+  // Otomatis bersihkan akun, mapel, dan rombel DEMO sekali saat Admin PKBM Annur Karisma login
+  const autoCleanedDemoRef = useRef(false);
+  useEffect(() => {
+    autoCleanedDemoRef.current = false;
+  }, [institutionId, firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (
+      institutionId !== 'annur_karisma' ||
+      authMode !== 'firebase' ||
+      !firebaseUser ||
+      !isBootstrappedAdmin ||
+      loading ||
+      autoCleanedDemoRef.current
+    ) {
+      return;
+    }
+    const hasAnyDemo =
+      accounts.some(
+        (a) => a.uid !== firebaseUser.uid && isDemoAccountRecord(a)
+      ) ||
+      subjects.some((s) => isDemoSubjectRecord(s)) ||
+      classes.some(
+        (c) =>
+          isDemoClassRecord(c) ||
+          LEGACY_PLACEHOLDER_CLASS_IDS.has(c.id) ||
+          LEGACY_PLACEHOLDER_CLASS_NAMES.has(c.name.trim().toLowerCase())
+      );
+
+    if (hasAnyDemo) {
+      autoCleanedDemoRef.current = true;
+      cleanupDemoAccountsSubjectsAndClasses().catch((err) => {
+        console.warn('Gagal membersihkan data demo otomatis:', err);
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    institutionId,
+    authMode,
+    firebaseUser,
+    isBootstrappedAdmin,
+    loading,
+    accounts,
+    subjects,
+    classes,
+  ]);
+
+  const restoreAllOfficialData: DataContextValue['restoreAllOfficialData'] = async () => {
+    const uid = firebaseUser?.uid || profile?.uid || 'demo_admin_01';
+    const authorName = profile?.name || 'Admin PKBM';
+    const baseDefault =
+      institutionId === 'an_naila' ? ANNAILA_SCHOOL_SETTINGS : DEFAULT_SCHOOL_SETTINGS;
+
+    // 1. Pulihkan identitas resmi + logo resmi PKBM (menjaga NPSN & tanda tangan yang sudah ada)
+    const restoredSettings: SchoolSettings = {
+      ...schoolSettings,
+      schoolName: baseDefault.schoolName,
+      npsn: schoolSettings.npsn || baseDefault.npsn,
+      address: baseDefault.address,
+      email: baseDefault.email,
+      website: baseDefault.website,
+      slogan: baseDefault.slogan,
+      headmasterName:
+        schoolSettings.headmasterName && !/\bdemo\b|\bcontoh\b/i.test(schoolSettings.headmasterName)
+          ? schoolSettings.headmasterName
+          : baseDefault.headmasterName,
+      logoUrl: getDefaultInstitutionLogo(institutionId),
+    };
+    await updateSchoolSettings(restoredSettings);
+
+    if (authMode !== 'firebase' || !firebaseUser || !isBootstrappedAdmin) {
+      return {
+        classesRestored: classes.length,
+        studentsRestored: students.length,
+        teachersRestored: teachers.length,
+        restoredCollections: ['identitas & logo'],
+      };
+    }
+
+    const restoredCollections: string[] = ['identitas & logo'];
+
+    // 2. Pulihkan koleksi yang kosong dari seed resmi secara non-destruktif
+    seededRef.current = false;
+    seededOnlineClassesRef.current = false;
+    await seedFirestoreIfEmpty(uid, authorName);
+
+    // 3. Khusus PKBM Annur Karisma: pastikan 9 rombel & 238 warga belajar Cipanas lengkap
+    let classesRestored = classes.length;
+    let studentsRestored = students.length;
+    if (institutionId === 'annur_karisma') {
+      const cipanasRes = await applyCanonicalCipanasSpreadsheetData();
+      classesRestored = cipanasRes.totalClasses;
+      studentsRestored = cipanasRes.totalStudents;
+      restoredCollections.push(`${cipanasRes.totalClasses} rombel`, `${cipanasRes.totalStudents} warga belajar`);
+    }
+
+    // 4. Pastikan 7 tutor resmi, mapel Kurikulum Merdeka, dan pembagian mengajar lengkap
+    const teacherRes = await autoDistributeTeachersAllClasses();
+    restoredCollections.push(`${teacherRes.teacherCount} tutor & jadwal`);
+
+    // 5. Pulihkan semua Draft Ujian/Ulangan Guru & perbaiki login/tautan semua akun
+    const draftRes = await restoreTeacherExamDraftsAndAccess();
+    if (draftRes.restoredDrafts > 0 || draftRes.restoredPublished > 0) {
+      restoredCollections.push(`${draftRes.restoredDrafts} draft ujian guru`);
+    }
+    const repairRes = await repairAllAccountLoginsAndLinks({
+      adminUid: uid,
+      institutionId,
+    }).catch(() => null);
+    if (repairRes && (repairRes.repairedLookups > 0 || repairRes.syncedExamDrafts > 0)) {
+      restoredCollections.push(`${repairRes.repairedLookups} login akun diperbaiki`);
+    }
+
+    // 6. Setelah pemulihan selesai, bersihkan semua akun, mapel, dan rombel DEMO
+    const cleanRes = await cleanupDemoAccountsSubjectsAndClasses();
+    const totalDemoRemoved =
+      cleanRes.deletedAccounts + cleanRes.deletedSubjects + cleanRes.deletedClasses;
+    if (totalDemoRemoved > 0) {
+      restoredCollections.push(`${totalDemoRemoved} data demo dihapus`);
+    }
+
+    return {
+      classesRestored,
+      studentsRestored,
+      teachersRestored: teacherRes.teacherCount,
+      restoredCollections,
+    };
+  };
+
   const resetDemoData = () => {
-    const fresh = buildSeedState();
+    const fresh = buildSeedState(firebaseUser?.uid || 'demo_admin_01', institutionId);
     setSchoolSettings(fresh.schoolSettings);
     setStudents(fresh.students);
     setTeachers(fresh.teachers);
@@ -6132,6 +9619,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAssignments(fresh.assignments);
     setAnnouncements(fresh.announcements);
     setTeachingDocuments(fresh.teachingDocuments || []);
+    setIssuedDocuments(fresh.issuedDocuments || []);
     setQuestionBank(fresh.questionBank || []);
     setExams(fresh.exams || []);
     setExamSubmissions(fresh.examSubmissions || []);
@@ -6143,8 +9631,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOnlineClasses(fresh.onlineClasses || []);
     setOnlineClassProgress(fresh.onlineClassProgress || []);
     setOnlineClassComments(fresh.onlineClassComments || []);
+    setDirectMessages(fresh.directMessages || []);
     try {
-      localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(fresh));
+      localStorage.setItem(
+        getTenantStorageKey(LOCAL_DATA_KEY, institutionId),
+        JSON.stringify(fresh)
+      );
     } catch {
       // Ignore
     }
@@ -6161,26 +9653,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         assignments,
         announcements,
         teachingDocuments,
+        issuedDocuments,
+        adminTuTabs,
+        tuArchives,
         questionBank,
         exams,
-        examSubmissions,
+        examSubmissions: mergedExamSubmissions,
         attendanceSessions,
         tasks,
-        taskSubmissions,
+        taskSubmissions: mergedTaskSubmissions,
         gradeWeights,
         gradeRecords,
         onlineClasses,
-        onlineClassProgress,
-        onlineClassComments,
-        accounts,
+        onlineClassProgress: mergedOnlineClassProgress,
+        onlineClassComments: mergedOnlineClassComments,
+        directMessages: mergedDirectMessages,
+        monthlyProgressLogs: mergedMonthlyProgressLogs,
+        accounts: mergedAccounts,
         issuedCredentialsMap,
         loading,
         selectedProgram,
         setSelectedProgram,
         updateSchoolSettings,
+        restoreTeacherExamDraftsAndAccess,
+        cleanupDemoAccountsSubjectsAndClasses,
+        restoreAllOfficialData,
         uploadSchoolAsset,
         uploadTaskFile,
         saveStudent,
+        updateOwnStudentProfile,
         deleteStudent,
         importStudentsBatch,
         bulkAssignStudentsClass,
@@ -6201,6 +9702,13 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteAnnouncement,
         saveTeachingDocument,
         deleteTeachingDocument,
+        saveIssuedDocument,
+        deleteIssuedDocument,
+        uploadTuArchiveFile,
+        saveAdminTuTab,
+        deleteAdminTuTab,
+        saveTuArchiveDocument,
+        deleteTuArchiveDocument,
         saveQuestionBankItem,
         deleteQuestionBankItem,
         saveExamPackage,
@@ -6222,10 +9730,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addOnlineClassComment,
         togglePinOnlineClassComment,
         deleteOnlineClassComment,
+        sendDirectMessage,
+        markThreadMessagesRead,
+        deleteDirectMessage,
+        saveMonthlyProgressLog,
+        deleteMonthlyProgressLog,
         activityGalleryPhotos,
         saveActivityGalleryPhoto,
         resetActivityGalleryPhoto,
         updateUserProfileAvatar,
+        pendingOfflineSyncCount: pendingOfflineMutations.length,
+        isBackgroundSyncing,
+        lastOfflineSyncAt,
+        lastOfflineSyncError,
+        syncOfflineQueueNow,
         resetDemoData,
       }}
     >

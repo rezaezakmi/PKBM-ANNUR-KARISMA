@@ -1,12 +1,17 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronLeft, ChevronRight, LogOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Headphones, LogOut } from 'lucide-react';
 import { getNavItemsForRole, ROLE_LABELS } from '../../config/navigation';
 import { ANIMATION_SPRINGS, scaledDuration, useAdaptiveMotion } from '../../config/animations';
 import { PageRoute, UserRole } from '../../types/siakad';
 import { resolveSchoolLogo } from '../../assets/branding';
+import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import {
+  buildSupportWhatsAppUrl,
+  SUPPORT_WHATSAPP_DISPLAY,
+} from '../../utils/supportWhatsApp';
 
 interface SidebarProps {
   activeRoute: PageRoute;
@@ -25,9 +30,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
   role,
   onLogout,
 }) => {
-  const { schoolSettings } = useData();
+  const { institutionId, institutionConfig, profile, firebaseUser } = useAuth();
+  const { schoolSettings, directMessages } = useData();
   const motionProfile = useAdaptiveMotion();
   const items = getNavItemsForRole(role);
+  const activeSchoolName = schoolSettings.schoolName || institutionConfig.name;
+  const activeLogoUrl = resolveSchoolLogo(schoolSettings.logoUrl, institutionId);
+  const myUid = firebaseUser?.uid || profile?.uid || '';
+
+  const unreadChatCount = useMemo(
+    () => directMessages.filter((m) => !m.isRead && m.senderUid !== myUid).length,
+    [directMessages, myUid]
+  );
+
+  const supportWaUrl = useMemo(
+    () =>
+      buildSupportWhatsAppUrl({
+        institutionName: activeSchoolName,
+        userName: profile?.name,
+        roleLabel: ROLE_LABELS[role],
+        context: 'Menu Utama SIAKAD',
+      }),
+    [activeSchoolName, profile?.name, role]
+  );
 
   return (
     <motion.aside
@@ -46,8 +71,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="w-10 h-10 rounded-xl overflow-hidden border border-emerald-500/25 bg-white shadow-sm shrink-0 flex items-center justify-center p-0.5"
           >
             <img
-              src={resolveSchoolLogo(schoolSettings.logoUrl)}
-              alt="Logo PKBM Annur Karisma"
+              src={activeLogoUrl}
+              alt={`Logo ${activeSchoolName}`}
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain"
             />
@@ -63,10 +88,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="min-w-0"
               >
                 <p className="font-display font-extrabold text-sm tracking-tight text-slate-900 dark:text-white truncate">
-                  SIAKAD PKBM
+                  {activeSchoolName}
                 </p>
                 <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 truncate">
-                  Annur Karisma
+                  SIAKAD Kesetaraan
                 </p>
               </motion.div>
             )}
@@ -94,11 +119,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {items.map((item) => {
           const Icon = item.icon;
           const isActive = activeRoute === item.id;
+          const showUnreadBadge = item.id === 'chat' && unreadChatCount > 0;
           return (
             <motion.button
               key={item.id}
               type="button"
               data-no-lift
+              data-sound="none"
               onClick={() => onNavigate(item.id)}
               title={collapsed ? item.label : undefined}
               aria-current={isActive ? 'page' : undefined}
@@ -141,6 +168,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="relative z-10 inline-flex items-center justify-center shrink-0"
               >
                 <Icon className="w-5 h-5" />
+                {showUnreadBadge && collapsed && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                  </span>
+                )}
               </motion.span>
 
               <AnimatePresence initial={false}>
@@ -151,9 +183,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: -6 }}
                     transition={{ duration: scaledDuration(0.16) }}
-                    className="relative z-10 truncate whitespace-nowrap"
+                    className="relative z-10 flex-1 flex items-center justify-between gap-2 min-w-0"
                   >
-                    {item.label}
+                    <span className="truncate whitespace-nowrap">{item.label}</span>
+                    {showUnreadBadge && (
+                      <span
+                        className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold flex items-center justify-center shrink-0 tabular-nums ${
+                          isActive
+                            ? 'bg-white text-emerald-800'
+                            : 'bg-amber-500 text-slate-950'
+                        }`}
+                      >
+                        {unreadChatCount > 99 ? '99+' : unreadChatCount}
+                      </span>
+                    )}
                   </motion.span>
                 )}
               </AnimatePresence>
@@ -164,15 +207,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom Controls */}
       <div className="p-3 border-t border-emerald-950/10 dark:border-white/10 space-y-1.5">
+        <a
+          href={supportWaUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`Ada gangguan? Hubungi WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}`}
+          className={`w-full min-h-[44px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-bold bg-emerald-50 dark:bg-emerald-950/45 border border-emerald-200/80 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors ${
+            collapsed ? 'justify-center px-0' : ''
+          }`}
+        >
+          <Headphones className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <AnimatePresence initial={false}>
+            {!collapsed && (
+              <motion.span
+                key="wa-support-label"
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -6 }}
+                transition={{ duration: scaledDuration(0.15) }}
+                className="min-w-0 leading-tight"
+              >
+                <span className="block text-[10px] font-semibold text-emerald-700/90 dark:text-emerald-400/90">
+                  Gangguan? WA Langsung
+                </span>
+                <span className="block truncate">{SUPPORT_WHATSAPP_DISPLAY}</span>
+              </motion.span>
+            )}
+          </AnimatePresence>
+        </a>
+
         <PWAInstallButton
           variant="sidebar"
           collapsed={collapsed}
           logoUrl={schoolSettings.logoUrl}
+          schoolName={activeSchoolName}
+          institutionId={institutionId}
         />
 
         <motion.button
           type="button"
           data-no-lift
+          data-sound="tab"
           onClick={onToggleCollapse}
           aria-label={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
           whileTap={motionProfile.reducedMotion ? undefined : { scale: 0.97 }}

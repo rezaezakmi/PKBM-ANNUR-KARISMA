@@ -287,6 +287,16 @@ html.theme-transitioning *::after {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+
+  .print-page-break {
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  .print-page-break:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
 }
 
 /* Rich Text A4 Document Prose Styling — Times New Roman 12pt */

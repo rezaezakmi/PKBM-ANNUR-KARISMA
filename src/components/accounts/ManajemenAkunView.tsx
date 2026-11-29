@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Camera,
@@ -14,6 +14,7 @@ import {
   Plus,
   Power,
   Printer,
+  RotateCcw,
   Search,
   Shuffle,
   Trash2,
@@ -52,12 +53,14 @@ import {
   extractPaketFromText,
   formatStudentAccountClassLabel,
   resolveStudentPlacement,
+  sortClassesByJenjang,
 } from '../../utils/excelUtils';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { InitialAvatar } from '../ui/InitialAvatar';
 import { ProfilePhotoModal } from '../profile/ProfilePhotoModal';
 import { CardPrintScope, LoginCardPrinterModal } from './LoginCardPrinterModal';
 import { BulkStudentAccountModal } from './BulkStudentAccountModal';
+import { AccountRecoveryModal } from './AccountRecoveryModal';
 
 const ROLE_BADGE_CLASS: Record<UserRole, string> = {
   admin: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300',
@@ -115,7 +118,7 @@ function makeUniqueTeacherUsername(base: string, usedSet: Set<string>): string {
 }
 
 export const ManajemenAkunView: React.FC = () => {
-  const { profile, effectiveRole } = useAuth();
+  const { profile, effectiveRole, institutionId, institutionConfig } = useAuth();
   const {
     accounts,
     students,
@@ -125,6 +128,7 @@ export const ManajemenAkunView: React.FC = () => {
     schoolSettings,
     selectedProgram,
     setSelectedProgram,
+    saveStudent,
     saveTeacher,
     issuedCredentialsMap: syncedCredentialsMap,
     syncClassroomsAndStudents,
@@ -141,7 +145,10 @@ export const ManajemenAkunView: React.FC = () => {
   // Penyimpanan persisten password kartu login (gabungan Firestore login_card_credentials + localStorage)
   const [localCredentialsMap, setLocalCredentialsMap] = useState<
     Record<string, SessionIssuedCredential>
-  >(() => loadStoredCredentials());
+  >(() => loadStoredCredentials(institutionId));
+  useEffect(() => {
+    setLocalCredentialsMap(loadStoredCredentials(institutionId));
+  }, [institutionId]);
   const issuedCredentialsMap = useMemo(
     () => mergeCredentialsMaps(syncedCredentialsMap, localCredentialsMap),
     [syncedCredentialsMap, localCredentialsMap]
@@ -150,7 +157,7 @@ export const ManajemenAkunView: React.FC = () => {
 
   const persistCredentials = (creds: SessionIssuedCredential[]) => {
     if (creds.length === 0) return;
-    const updated = saveStoredCredentials(creds);
+    const updated = saveStoredCredentials(creds, institutionId);
     setLocalCredentialsMap(updated);
   };
 
@@ -161,6 +168,7 @@ export const ManajemenAkunView: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [newClassId, setNewClassId] = useState('');
   const [newClassLabel, setNewClassLabel] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(true);
   const [creatingAccount, setCreatingAccount] = useState(false);
@@ -170,6 +178,7 @@ export const ManajemenAkunView: React.FC = () => {
   const [editTab, setEditTab] = useState<'username' | 'reset'>('username');
   const [editUsername, setEditUsername] = useState('');
   const [editName, setEditName] = useState('');
+  const [editClassId, setEditClassId] = useState('');
   const [editClassLabel, setEditClassLabel] = useState('');
   const [resetPassValue, setResetPassValue] = useState('');
   const [showResetPass, setShowResetPass] = useState(true);
@@ -203,9 +212,10 @@ export const ManajemenAkunView: React.FC = () => {
     batchUids?: string[];
   }>({ open: false, scope: 'single' });
 
-  // Modal Tambah Guru Sekaligus (Bulk) & Buat Akun Murid Serentak
+  // Modal Tambah Guru Sekaligus (Bulk), Buat Akun Murid Serentak & Pemulihan Login/Demo
   const [showBulkTeacherModal, setShowBulkTeacherModal] = useState(false);
   const [showBulkStudentModal, setShowBulkStudentModal] = useState(false);
+  const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [bulkTab, setBulkTab] = useState<'existing' | 'new'>('existing');
   const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
   const [bulkUsernames, setBulkUsernames] = useState<Record<string, string>>({});
@@ -346,12 +356,14 @@ export const ManajemenAkunView: React.FC = () => {
             },
             adminUid,
             existingUsers: rollingUsers,
+            institutionId,
+            instantProvision: true,
           });
           succeeded.push(cred);
           rollingUsers.push({
             uid: cred.uid,
             username: cred.username,
-            internalEmail: `${cred.username}@annurkarisma.app`,
+            internalEmail: `${cred.username}@${institutionConfig.emailDomain}`,
             name: cred.name,
             role: 'guru',
             status: 'Aktif',
@@ -363,7 +375,7 @@ export const ManajemenAkunView: React.FC = () => {
           failed.push({
             name: t.fullName,
             username: cleanUname,
-            reason: err instanceof Error ? err.message : 'Gagal membuat akun di Firebase Auth.',
+            reason: err instanceof Error ? err.message : 'Gagal membuat akun guru.',
           });
         }
       }
@@ -440,12 +452,14 @@ export const ManajemenAkunView: React.FC = () => {
             },
             adminUid,
             existingUsers: rollingUsers,
+            institutionId,
+            instantProvision: true,
           });
           succeeded.push(cred);
           rollingUsers.push({
             uid: cred.uid,
             username: cred.username,
-            internalEmail: `${cred.username}@annurkarisma.app`,
+            internalEmail: `${cred.username}@${institutionConfig.emailDomain}`,
             name: cred.name,
             role: 'guru',
             status: 'Aktif',
@@ -668,6 +682,70 @@ export const ManajemenAkunView: React.FC = () => {
     [accounts]
   );
 
+  // Daftar rombel yang sudah ada (diurutkan per jenjang & dikelompokkan per Paket)
+  const availableClasses = useMemo(() => {
+    const activeOnly = classes.filter((c) => c.status === 'Aktif');
+    return sortClassesByJenjang(activeOnly.length > 0 ? activeOnly : classes);
+  }, [classes]);
+
+  const classesByPaket = useMemo(() => {
+    const groups: Array<{ paket: PaketType; items: typeof availableClasses }> = [];
+    (['Paket A', 'Paket B', 'Paket C'] as PaketType[]).forEach((paket) => {
+      const items = availableClasses.filter((c) => c.paket === paket);
+      if (items.length > 0) {
+        groups.push({ paket, items });
+      }
+    });
+    return groups;
+  }, [availableClasses]);
+
+  const studentCountByClassId = useMemo(() => {
+    const counts = new Map<string, number>();
+    students.forEach((s) => {
+      const placed = resolveStudentPlacement(s, classes);
+      const cid = placed.classId || s.classId;
+      if (!cid) return;
+      counts.set(cid, (counts.get(cid) || 0) + 1);
+    });
+    return counts;
+  }, [students, classes]);
+
+  const studentsForLinkDropdown = useMemo(() => {
+    if (!newClassId) return students;
+    return students.filter((s) => {
+      if (s.id === linkedEntityId) return true;
+      const placed = resolveStudentPlacement(s, classes);
+      return placed.classId === newClassId || s.classId === newClassId;
+    });
+  }, [students, classes, newClassId, linkedEntityId]);
+
+  const findMatchingClassIdForAccount = (account: UserProfile): string => {
+    const linkedStu =
+      account.role === 'murid'
+        ? students.find(
+            (s) =>
+              (account.linkedEntityId && s.id === account.linkedEntityId) ||
+              (s.ownerUid && s.ownerUid === account.uid)
+          )
+        : undefined;
+    if (linkedStu) {
+      const placed = resolveStudentPlacement(linkedStu, classes);
+      const byId = classes.find((c) => c.id === placed.classId || c.id === linkedStu.classId);
+      if (byId) return byId.id;
+    }
+    const rawLabel = (account.classLabel || '').trim().toLowerCase();
+    if (!rawLabel) return '';
+    const matched = classes.find((c) => {
+      const formatted = formatStudentAccountClassLabel(c.paket, c.name).toLowerCase();
+      return (
+        formatted === rawLabel ||
+        c.name.trim().toLowerCase() === rawLabel ||
+        rawLabel.includes(c.name.trim().toLowerCase())
+      );
+    });
+    return matched?.id || '';
+  };
+
   const usernameValidationMsg = useMemo(() => {
     if (!newUsername) return null;
     if (/\s/.test(newUsername)) return 'Username tidak boleh mengandung spasi.';
@@ -700,9 +778,20 @@ export const ManajemenAkunView: React.FC = () => {
     setNewName('');
     setNewUsername('');
     setNewPassword(generateRandomPassword(10));
+    setNewClassId('');
     setNewClassLabel('');
     setShowNewPassword(true);
     setShowCreateModal(true);
+  };
+
+  const handleNewClassChange = (classId: string) => {
+    setNewClassId(classId);
+    const chosen = classes.find((c) => c.id === classId);
+    if (chosen) {
+      setNewClassLabel(formatStudentAccountClassLabel(chosen.paket, chosen.name));
+    } else if (newRole === 'murid') {
+      setNewClassLabel('');
+    }
   };
 
   const handleLinkedEntityChange = (entityId: string) => {
@@ -711,9 +800,12 @@ export const ManajemenAkunView: React.FC = () => {
     if (newRole === 'murid') {
       const stu = students.find((s) => s.id === entityId);
       if (stu) {
+        const placed = resolveStudentPlacement(stu, classes);
+        const matchedClass = classes.find((c) => c.id === placed.classId || c.id === stu.classId);
         setNewName(stu.fullName);
         setNewUsername(normalizeUsername(stu.nis));
-        setNewClassLabel(formatStudentAccountClassLabel(stu.paket, stu.className));
+        setNewClassId(matchedClass?.id || '');
+        setNewClassLabel(placed.fullClassLabel || formatStudentAccountClassLabel(stu.paket, stu.className));
       }
     } else if (newRole === 'guru') {
       const tch = teachers.find((t) => t.id === entityId);
@@ -732,9 +824,17 @@ export const ManajemenAkunView: React.FC = () => {
     setCreatingAccount(true);
     try {
       const selectedStudent = newRole === 'murid' ? students.find((s) => s.id === linkedEntityId) : undefined;
+      const selectedClass = newClassId ? classes.find((c) => c.id === newClassId) : undefined;
       let resolvedLinkedEntityId = linkedEntityId || undefined;
+      let resolvedNis = selectedStudent?.nis;
       let resolvedNip =
         newRole === 'guru' ? teachers.find((t) => t.id === linkedEntityId)?.nip : undefined;
+
+      const resolvedClassLabel =
+        newRole === 'murid' && selectedClass
+          ? formatStudentAccountClassLabel(selectedClass.paket, selectedClass.name)
+          : newClassLabel.trim() ||
+            (selectedClass ? formatStudentAccountClassLabel(selectedClass.paket, selectedClass.name) : undefined);
 
       // Jika Admin membuat akun guru baru tanpa menautkan data guru lama, otomatis buatkan entri Data Master Guru agar langsung muncul di pilihan Wali Kelas
       if (newRole === 'guru' && !resolvedLinkedEntityId) {
@@ -745,12 +845,48 @@ export const ManajemenAkunView: React.FC = () => {
           gender: 'L',
           email: '',
           phone: '',
-          specialization: newClassLabel.trim() || 'Tutor Kesetaraan PKBM',
+          specialization: resolvedClassLabel || 'Tutor Kesetaraan PKBM',
           education: '',
           status: 'Aktif',
         });
         resolvedLinkedEntityId = createdTeacher.id;
         resolvedNip = createdTeacher.nip;
+      }
+
+      // Jika Admin membuat akun murid baru dan memilih rombel yang sudah ada:
+      // - Bila belum menautkan murid lama -> otomatis buatkan Data Master Murid di rombel tersebut agar langsung muncul di Rombel, Presensi, Tugas, & Ujian.
+      // - Bila menautkan murid lama tetapi rombel diubah -> sinkronkan rombel murid tersebut.
+      if (newRole === 'murid' && selectedClass) {
+        if (!resolvedLinkedEntityId) {
+          const baseNis = normalizeUsername(newUsername)
+            .replace(/[^a-z0-9]/gi, '')
+            .toUpperCase()
+            .slice(0, 24);
+          const cleanNis = baseNis.length >= 3 ? baseNis : `NIS${Date.now().toString().slice(-6)}`;
+          const createdStudent = await saveStudent({
+            nis: cleanNis,
+            nisn: '',
+            fullName: newName.trim(),
+            gender: 'L',
+            paket: selectedClass.paket,
+            classId: selectedClass.id,
+            className: selectedClass.name,
+            email: '',
+            phone: '',
+            address: '',
+            guardianName: '',
+            status: 'Aktif',
+          });
+          resolvedLinkedEntityId = createdStudent.id;
+          resolvedNis = createdStudent.nis;
+        } else if (selectedStudent && selectedStudent.classId !== selectedClass.id) {
+          await saveStudent({
+            ...selectedStudent,
+            classId: selectedClass.id,
+            className: selectedClass.name,
+            paket: selectedClass.paket,
+          });
+        }
       }
 
       const issued = await createManagedAccount({
@@ -760,18 +896,25 @@ export const ManajemenAkunView: React.FC = () => {
           password: newPassword,
           role: newRole,
           linkedEntityId: resolvedLinkedEntityId,
-          nis: selectedStudent?.nis,
+          nis: resolvedNis,
           nip: resolvedNip,
-          classLabel: newClassLabel || undefined,
+          classLabel: resolvedClassLabel,
         },
         adminUid,
         existingUsers: accounts,
+        institutionId,
+        instantProvision: true,
       });
 
       persistCredentials([issued]);
       setRevealedCredential(issued);
       setShowCreateModal(false);
-      showToast(`Akun @${issued.username} berhasil dibuat.`, 'success');
+      showToast(
+        selectedClass && newRole === 'murid'
+          ? `Akun @${issued.username} berhasil dibuat di rombel ${selectedClass.name}.`
+          : `Akun @${issued.username} berhasil dibuat.`,
+        'success'
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal membuat akun baru.', 'error');
     } finally {
@@ -784,6 +927,7 @@ export const ManajemenAkunView: React.FC = () => {
     setEditTab(initialTab);
     setEditUsername(account.username);
     setEditName(account.name);
+    setEditClassId(findMatchingClassIdForAccount(account));
     setEditClassLabel(account.classLabel || '');
     setResetPassValue(generateRandomPassword(10));
     setShowResetPass(true);
@@ -794,20 +938,50 @@ export const ManajemenAkunView: React.FC = () => {
     if (!editingAccount) return;
     setSavingEdit(true);
     try {
+      const selectedEditClass = editClassId ? classes.find((c) => c.id === editClassId) : undefined;
+      const finalClassLabel =
+        editingAccount.role === 'murid' && selectedEditClass
+          ? formatStudentAccountClassLabel(selectedEditClass.paket, selectedEditClass.name)
+          : editClassLabel;
+
       const res = await updateManagedUsername({
         account: editingAccount,
         newUsernameRaw: editUsername,
         newName: editName,
-        newClassLabel: editClassLabel,
+        newClassLabel: finalClassLabel,
         existingUsers: accounts,
         adminUid,
       });
+
+      // Jika akun murid tertaut dengan Data Master Murid dan rombel dipilih/diubah, sinkronkan juga data muridnya
+      if (editingAccount.role === 'murid' && selectedEditClass) {
+        const linkedStu = students.find(
+          (s) =>
+            (editingAccount.linkedEntityId && s.id === editingAccount.linkedEntityId) ||
+            (s.ownerUid && s.ownerUid === editingAccount.uid)
+        );
+        if (
+          linkedStu &&
+          (linkedStu.classId !== selectedEditClass.id ||
+            linkedStu.className !== selectedEditClass.name ||
+            linkedStu.paket !== selectedEditClass.paket)
+        ) {
+          await saveStudent({
+            ...linkedStu,
+            fullName: editName.trim() || linkedStu.fullName,
+            classId: selectedEditClass.id,
+            className: selectedEditClass.name,
+            paket: selectedEditClass.paket,
+          });
+        }
+      }
+
       const updatedLocal = updateStoredCredentialMetadata({
         uid: editingAccount.uid,
         oldUsername: editingAccount.username,
         newUsername: res.username,
         newName: editName,
-        newClassLabel: editClassLabel,
+        newClassLabel: finalClassLabel,
       });
       setLocalCredentialsMap(updatedLocal);
       setEditingAccount(null);
@@ -828,6 +1002,8 @@ export const ManajemenAkunView: React.FC = () => {
         account: editingAccount,
         newPassword: resetPassValue,
         adminUid,
+        institutionId,
+        instantProvision: true,
       });
       persistCredentials([issued]);
       setRevealedCredential(issued);
@@ -947,12 +1123,14 @@ export const ManajemenAkunView: React.FC = () => {
           },
           adminUid,
           existingUsers: rollingUsers,
+          institutionId,
+          instantProvision: true,
         });
         succeeded.push(issued);
         rollingUsers.push({
           uid: issued.uid,
           username: issued.username,
-          internalEmail: `${issued.username}@annurkarisma.app`,
+          internalEmail: `${issued.username}@${institutionConfig.emailDomain}`,
           name: issued.name,
           role: issued.role,
           status: 'Aktif',
@@ -962,7 +1140,7 @@ export const ManajemenAkunView: React.FC = () => {
         failed.push({
           rowNumber: row.rowNumber,
           username: row.username,
-          reason: err instanceof Error ? err.message : 'Gagal membuat akun di Firebase Auth',
+          reason: err instanceof Error ? err.message : 'Gagal membuat akun dari file import.',
         });
       }
     }
@@ -1025,6 +1203,15 @@ export const ManajemenAkunView: React.FC = () => {
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowRecoveryModal(true)}
+            className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-500/35 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-xs sm:text-sm font-bold hover:bg-rose-100 dark:hover:bg-rose-950/60 flex items-center gap-2 transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Pulihkan Login &amp; Hapus Demo</span>
+          </button>
 
           <button
             type="button"
@@ -1704,6 +1891,8 @@ export const ManajemenAkunView: React.FC = () => {
                         onClick={() => {
                           setNewRole(r);
                           setLinkedEntityId('');
+                          setNewClassId('');
+                          setNewClassLabel('');
                         }}
                         className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-bold transition-colors ${
                           newRole === r
@@ -1723,10 +1912,48 @@ export const ManajemenAkunView: React.FC = () => {
                   </div>
                 </div>
 
+                {newRole === 'murid' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Pilih Rombel yang Sudah Ada
+                    </label>
+                    <select
+                      value={newClassId}
+                      onChange={(e) => handleNewClassChange(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                    >
+                      <option value="">
+                        {availableClasses.length > 0
+                          ? '— Pilih Rombel / Kelas yang Sudah Ada —'
+                          : '— Belum ada rombel terdaftar —'}
+                      </option>
+                      {classesByPaket.map((group) => (
+                        <optgroup key={group.paket} label={group.paket}>
+                          {group.items.map((cls) => {
+                            const count = studentCountByClassId.get(cls.id) || 0;
+                            return (
+                              <option key={cls.id} value={cls.id}>
+                                {cls.name} ({count} murid
+                                {cls.homeroomTeacherName ? ` · Wali: ${cls.homeroomTeacherName}` : ''})
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      {newClassId && !linkedEntityId
+                        ? 'Murid baru akan otomatis dimasukkan ke rombel ini dan muncul di Data Master Murid, Presensi, Tugas, serta Ujian.'
+                        : 'Pilih rombel untuk langsung menempatkan murid atau memfilter daftar murid di bawah.'}
+                    </p>
+                  </div>
+                )}
+
                 {(newRole === 'murid' || newRole === 'guru') && (
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       Tautkan ke Data {newRole === 'murid' ? 'Murid' : 'Guru'} yang Sudah Ada (Opsional)
+                      {newRole === 'murid' && newClassId ? ' — Rombel Dipilih' : ''}
                     </label>
                     <select
                       value={linkedEntityId}
@@ -1737,7 +1964,7 @@ export const ManajemenAkunView: React.FC = () => {
                         — Pilih {newRole === 'murid' ? 'Murid' : 'Guru'} untuk tautan otomatis —
                       </option>
                       {newRole === 'murid'
-                        ? students.map((s) => (
+                        ? studentsForLinkDropdown.map((s) => (
                             <option key={s.id} value={s.id}>
                               {s.fullName} (NIS {s.nis} · {s.className})
                               {linkedStudentIdsWithAccount.has(s.id) ? ' [Sudah punya akun]' : ''}
@@ -1793,15 +2020,53 @@ export const ManajemenAkunView: React.FC = () => {
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Kelas / Mapel (Opsional)
+                      {newRole === 'murid'
+                        ? 'Label Rombel (Otomatis)'
+                        : newRole === 'guru'
+                          ? 'Mapel / Rombel Ampuan (Opsional)'
+                          : 'Rombel / Keterangan (Opsional)'}
                     </label>
-                    <input
-                      type="text"
-                      value={newClassLabel}
-                      onChange={(e) => setNewClassLabel(e.target.value)}
-                      placeholder="Paket C - Kelas 12 CIPANAS"
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                    />
+                    {newRole !== 'murid' && availableClasses.length > 0 ? (
+                      <div className="space-y-2">
+                        <select
+                          value={newClassId}
+                          onChange={(e) => handleNewClassChange(e.target.value)}
+                          className="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                        >
+                          <option value="">— Pilih Rombel (Opsional) —</option>
+                          {classesByPaket.map((group) => (
+                            <optgroup key={group.paket} label={group.paket}>
+                              {group.items.map((cls) => (
+                                <option key={cls.id} value={cls.id}>
+                                  {cls.name} ({cls.paket})
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          value={newClassLabel}
+                          onChange={(e) => {
+                            setNewClassLabel(e.target.value);
+                            if (newClassId) setNewClassId('');
+                          }}
+                          placeholder="Atau ketik Mapel / Keterangan manual"
+                          className="w-full min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={newClassLabel}
+                        onChange={(e) => {
+                          setNewClassLabel(e.target.value);
+                          if (newClassId) setNewClassId('');
+                        }}
+                        placeholder="Terisi otomatis saat memilih rombel"
+                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -1952,14 +2217,59 @@ export const ManajemenAkunView: React.FC = () => {
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Kelas / Mapel
+                      {editingAccount.role === 'murid'
+                        ? 'Pilih Rombel yang Sudah Ada'
+                        : 'Pilih Rombel / Mapel'}
                     </label>
-                    <input
-                      type="text"
-                      value={editClassLabel}
-                      onChange={(e) => setEditClassLabel(e.target.value)}
-                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
-                    />
+                    {availableClasses.length > 0 && (
+                      <select
+                        value={editClassId}
+                        onChange={(e) => {
+                          const cid = e.target.value;
+                          setEditClassId(cid);
+                          const chosen = classes.find((c) => c.id === cid);
+                          if (chosen) {
+                            setEditClassLabel(formatStudentAccountClassLabel(chosen.paket, chosen.name));
+                          } else if (editingAccount.role === 'murid') {
+                            setEditClassLabel('');
+                          }
+                        }}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+                      >
+                        <option value="">
+                          {editingAccount.role === 'murid'
+                            ? '— Pilih Rombel yang Sudah Ada —'
+                            : '— Pilih Rombel (Opsional) —'}
+                        </option>
+                        {classesByPaket.map((group) => (
+                          <optgroup key={group.paket} label={group.paket}>
+                            {group.items.map((cls) => (
+                              <option key={cls.id} value={cls.id}>
+                                {cls.name} ({cls.paket} · {studentCountByClassId.get(cls.id) || 0} murid)
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    )}
+                    {editingAccount.role !== 'murid' || availableClasses.length === 0 ? (
+                      <input
+                        type="text"
+                        value={editClassLabel}
+                        onChange={(e) => {
+                          setEditClassLabel(e.target.value);
+                          if (editClassId) setEditClassId('');
+                        }}
+                        placeholder="Atau ketik Mapel / Keterangan manual"
+                        className={`w-full min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 text-sm text-slate-900 dark:text-white ${
+                          availableClasses.length > 0 ? 'mt-2' : ''
+                        }`}
+                      />
+                    ) : (
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Mengubah rombel di sini otomatis menyinkronkan data rombel murid terkait.
+                      </p>
+                    )}
                   </div>
                   <div className="pt-2 flex justify-end gap-2">
                     <button
@@ -2088,7 +2398,7 @@ export const ManajemenAkunView: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={downloadAccountImportTemplate}
+                      onClick={() => downloadAccountImportTemplate(institutionId)}
                       className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -2865,6 +3175,23 @@ export const ManajemenAkunView: React.FC = () => {
         onIssuedCredentials={(creds) => {
           persistCredentials(creds);
         }}
+        onPrintBatch={(uids) => {
+          setPrinterState({
+            open: true,
+            scope: 'batch',
+            batchUids: uids,
+          });
+        }}
+      />
+
+      {/* Modal Pemulihan Login Akun, Draft Ujian Guru & Pembersihan Data Demo */}
+      <AccountRecoveryModal
+        isOpen={showRecoveryModal}
+        onClose={() => setShowRecoveryModal(false)}
+        onIssuedCredentials={(creds) => {
+          persistCredentials(creds);
+        }}
+        onOpenBulkStudents={() => setShowBulkStudentModal(true)}
         onPrintBatch={(uids) => {
           setPrinterState({
             open: true,

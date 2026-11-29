@@ -1,9 +1,16 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion, type PanInfo } from 'motion/react';
-import { LogOut, MoreHorizontal, X } from 'lucide-react';
-import { getNavItemsForRole } from '../../config/navigation';
+import { Headphones, LogOut, MoreHorizontal, X } from 'lucide-react';
+import { getNavItemsForRole, ROLE_LABELS } from '../../config/navigation';
 import { ANIMATION_SPRINGS, useAdaptiveMotion } from '../../config/animations';
 import { PageRoute, UserRole } from '../../types/siakad';
+import { useAuth } from '../../context/AuthContext';
+import { useData } from '../../context/DataContext';
+import {
+  buildSupportWhatsAppUrl,
+  SUPPORT_WHATSAPP_DISPLAY,
+} from '../../utils/supportWhatsApp';
+import { playMenuClick } from '../../utils/soundEffects';
 
 interface BottomNavProps {
   activeRoute: PageRoute;
@@ -19,8 +26,27 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   onLogout,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const { profile, firebaseUser, institutionConfig } = useAuth();
+  const { schoolSettings, directMessages } = useData();
   const motionProfile = useAdaptiveMotion();
   const items = getNavItemsForRole(role);
+  const myUid = firebaseUser?.uid || profile?.uid || '';
+
+  const unreadChatCount = useMemo(
+    () => directMessages.filter((m) => !m.isRead && m.senderUid !== myUid).length,
+    [directMessages, myUid]
+  );
+
+  const supportWaUrl = useMemo(
+    () =>
+      buildSupportWhatsAppUrl({
+        institutionName: schoolSettings.schoolName || institutionConfig.name,
+        userName: profile?.name,
+        roleLabel: ROLE_LABELS[role],
+        context: 'Menu Seluler SIAKAD',
+      }),
+    [institutionConfig.name, profile?.name, role, schoolSettings.schoolName]
+  );
 
   const primaryItems = items.slice(0, 4);
   const extraItems = items.slice(4);
@@ -41,11 +67,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         {primaryItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeRoute === item.id;
+          const showUnread = item.id === 'chat' && unreadChatCount > 0;
           return (
             <button
               key={item.id}
               type="button"
               data-no-lift
+              data-sound="none"
               onClick={() => {
                 onNavigate(item.id);
                 setDrawerOpen(false);
@@ -63,9 +91,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     : { y: isActive ? -2.5 : 0, scale: isActive ? 1.12 : 1 }
                 }
                 transition={ANIMATION_SPRINGS.tactile}
-                className="inline-flex items-center justify-center"
+                className="relative inline-flex items-center justify-center"
               >
                 <Icon className="w-5 h-5" />
+                {showUnread && (
+                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                  </span>
+                )}
               </motion.span>
               <span className="text-[10px] tracking-tight truncate max-w-[64px]">
                 {item.shortLabel}
@@ -87,7 +120,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         <button
           type="button"
           data-no-lift
-          onClick={() => setDrawerOpen(true)}
+          data-sound="none"
+          onClick={() => {
+            playMenuClick();
+            setDrawerOpen(true);
+          }}
           className={`relative min-h-[48px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
             isExtraActive
               ? 'text-emerald-700 dark:text-emerald-400 font-bold'
@@ -168,6 +205,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                       key={item.id}
                       type="button"
                       data-no-lift
+                      data-sound="none"
                       onClick={() => {
                         onNavigate(item.id);
                         setDrawerOpen(false);
@@ -184,6 +222,16 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                   );
                 })}
 
+                <a
+                  href={supportWaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[48px] px-4 rounded-xl flex items-center gap-3 text-sm font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 mt-2"
+                >
+                  <Headphones className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>Ada Gangguan? WA {SUPPORT_WHATSAPP_DISPLAY}</span>
+                </a>
+
                 <button
                   type="button"
                   data-no-lift
@@ -191,7 +239,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     setDrawerOpen(false);
                     onLogout();
                   }}
-                  className="w-full min-h-[48px] px-4 rounded-xl flex items-center gap-3 text-sm font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 mt-3"
+                  className="w-full min-h-[48px] px-4 rounded-xl flex items-center gap-3 text-sm font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 mt-2"
                 >
                   <LogOut className="w-5 h-5 shrink-0" />
                   <span>Keluar Akun</span>

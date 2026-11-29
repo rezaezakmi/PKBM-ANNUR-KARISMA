@@ -5,15 +5,57 @@ import {
   inMemoryPersistence,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  enableNetwork,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { INSTITUTION_CONFIGS, InstitutionId } from './institution';
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 
 const app = getApps().some((a) => a.name === '[DEFAULT]')
   ? getApp('[DEFAULT]')
   : initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createPersistentFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: memoryLocalCache(),
+          experimentalAutoDetectLongPolling: true,
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+}
+
+export const db = createPersistentFirestore();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 
@@ -55,12 +97,14 @@ export function isValidUsernameFormat(username: string): boolean {
 export function buildInternalEmail(
   username: string,
   version = 1,
-  collisionSalt?: string
+  collisionSalt?: string,
+  institutionId: InstitutionId = 'annur_karisma'
 ): string {
   const clean = normalizeUsername(username);
   const versionSuffix = version > 1 ? `.v${version}` : '';
   const saltSuffix = collisionSalt ? `.${collisionSalt}` : '';
-  return `${clean}${versionSuffix}${saltSuffix}@${INTERNAL_EMAIL_DOMAIN}`;
+  const domain = INSTITUTION_CONFIGS[institutionId]?.emailDomain || INTERNAL_EMAIL_DOMAIN;
+  return `${clean}${versionSuffix}${saltSuffix}@${domain}`;
 }
 
 export enum OperationType {
@@ -116,16 +160,53 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<boolean> {
-  try {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+
+  const probe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
+  };
+
+  try {
+    await probe();
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Harap periksa konfigurasi Firebase Anda — klien sedang offline.');
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message : String(error || '');
+    const lower = msg.toLowerCase();
+
+    if (code === 'resource-exhausted' || lower.includes('quota')) {
+      console.warn(
+        'Kuota harian pembacaan database Firestore (paket gratis) telah tercapai dan akan reset otomatis besok.'
+      );
       return false;
     }
+
+    if (lower.includes('the client is offline')) {
+      try {
+        await enableNetwork(db).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 1800));
+        await probe();
+        return true;
+      } catch (retryError) {
+        const retryMsg =
+          retryError instanceof Error ? retryError.message : String(retryError || '');
+        if (
+          typeof navigator !== 'undefined' &&
+          navigator.onLine !== false &&
+          retryMsg.toLowerCase().includes('the client is offline')
+        ) {
+          console.warn(
+            'Koneksi Firestore sedang tidak dapat dijangkau (offline atau menunggu pemulihan jaringan).'
+          );
+        }
+        return false;
+      }
+    }
+
     return true;
   }
 }
 
-testConnection();
+void testConnection();

@@ -38,6 +38,7 @@ import { useData } from '../../context/DataContext';
 import { useToast } from '../../context/ToastContext';
 import { ATTENDANCE_MONTHLY_SERIES } from '../../data/seedData';
 import { ROLE_LABELS } from '../../config/navigation';
+import { resolveSchoolLogo } from '../../assets/branding';
 import { Announcement, PageRoute, PaketType } from '../../types/siakad';
 import { resolveStudentPlacement } from '../../utils/excelUtils';
 import { CountUpNumber } from '../ui/CountUpNumber';
@@ -58,13 +59,22 @@ import {
 import { JenjangFilterDropdown } from './JenjangFilterDropdown';
 import { StudentPaketRecapSection } from './StudentPaketRecapSection';
 import { StudentAssistantChatbot } from './StudentAssistantChatbot';
+import { StudentAiModuleRecommendations } from './StudentAiModuleRecommendations';
+import { OfficialSchedulePanel } from './OfficialSchedulePanel';
+import { TeacherDashboardTaskAiHub } from './TeacherDashboardTaskAiHub';
+import { TeacherExamScoresPanel } from './TeacherExamScoresPanel';
+import { SubjectGradeAverageChart } from './SubjectGradeAverageChart';
+import { PrincipalExecutivePanel } from './PrincipalExecutivePanel';
+import { PrincipalKpiPanel } from './PrincipalKpiPanel';
+import { PrincipalForecastPanel } from './PrincipalForecastPanel';
+import { PrincipalAcademicEarlyWarningPanel } from './PrincipalAcademicEarlyWarningPanel';
 
 interface DashboardViewProps {
   onNavigate: (route: PageRoute) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
-  const { profile, effectiveRole } = useAuth();
+  const { profile, effectiveRole, institutionId, institutionConfig } = useAuth();
   const {
     schoolSettings,
     students,
@@ -75,11 +85,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     announcements,
     attendanceSessions,
     activityGalleryPhotos,
+    tasks,
+    taskSubmissions,
+    exams,
+    examSubmissions,
+    gradeRecords,
+    teachingDocuments,
+    issuedDocuments,
+    monthlyProgressLogs,
+    onlineClasses,
+    onlineClassProgress,
     loading,
     selectedProgram,
     setSelectedProgram,
     addAnnouncement,
     deleteAnnouncement,
+    uploadTaskFile,
+    saveTask,
+    saveExamPackage,
+    reviewTaskSubmission,
+    saveMonthlyProgressLog,
+    sendDirectMessage,
   } = useData();
   const { showToast } = useToast();
   const motionProfile = useAdaptiveMotion();
@@ -94,6 +120,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const [annPinned, setAnnPinned] = useState(false);
   const [deleteAnnId, setDeleteAnnId] = useState<string | null>(null);
   const assistantInputRef = useRef<HTMLInputElement | null>(null);
+  const principalKpiExportRef = useRef<(() => Promise<void>) | null>(null);
 
   const handleFocusAssistant = () => {
     const el = document.getElementById('dashboard-student-assistant');
@@ -379,17 +406,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const quickShortcuts = useMemo(() => {
     if (effectiveRole === 'murid') {
       return [
+        { label: 'Aktivitas Bulanan Saya', desc: 'Rekap kehadiran & tugas selesai per bulan + PDF', route: 'monthly-report' as PageRoute, icon: CalendarDays },
         { label: 'Nilai & Rapor Saya', desc: 'Grafik radar nilai per mapel & unduh rapor A4', route: 'grades' as PageRoute, icon: Award },
         { label: 'Tugas & Beranda Belajar', desc: 'Kirim jawaban tugas & lihat nilai terbaru', route: 'tasks' as PageRoute, icon: ClipboardList },
         { label: 'Presensi & Kehadiran Saya', desc: 'Cek kalender kehadiran & persentase', route: 'attendance' as PageRoute, icon: CalendarCheck2 },
-        { label: 'Ujian Online', desc: 'Kerjakan ASTS, PAS & UH dengan timer', route: 'online-exams' as PageRoute, icon: FileQuestion },
-        { label: 'Lihat Profil & NIS', desc: 'Cek biodata induk Anda', route: 'students' as PageRoute, icon: GraduationCap },
+        { label: 'Ujian Online', desc: 'Kerjakan ASAT, ASTS, PAS & UH dengan timer', route: 'online-exams' as PageRoute, icon: FileQuestion },
+        { label: 'Data Diri Saya', desc: 'Lihat & edit biodata diri Anda', route: 'students' as PageRoute, icon: GraduationCap },
         { label: 'Jadwal Belajar', desc: 'Daftar mapel & tutor kelas', route: 'assignments' as PageRoute, icon: BookOpen },
         { label: 'Unduh Surat Aktif', desc: 'Pratinjau & cetak A4 resmi', route: 'documents' as PageRoute, icon: FileText },
       ];
     }
     if (effectiveRole === 'guru') {
       return [
+        { label: 'Laporan Aktivitas Bulanan', desc: 'Pantau rekap kehadiran & tugas murid per bulan', route: 'monthly-report' as PageRoute, icon: CalendarDays },
         { label: 'Penilaian & Rapor Akademik', desc: 'Spreadsheet nilai, bobot, deskripsi AI & rapor A4', route: 'grades' as PageRoute, icon: Award },
         { label: 'Papan Tugas & Penilaian', desc: 'Buat tugas, nilai jawaban & kembalikan revisi', route: 'tasks' as PageRoute, icon: ClipboardList },
         { label: 'Input Presensi & Rekap', desc: 'Catat hadir/izin/sakit/alpa & cetak rekap', route: 'attendance' as PageRoute, icon: CalendarCheck2 },
@@ -399,13 +428,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       ];
     }
     return [
+      { label: 'Laporan Aktivitas Bulanan', desc: 'Rekap kehadiran & tugas warga belajar per bulan', route: 'monthly-report' as PageRoute, icon: CalendarDays },
       { label: 'Penilaian & Rapor Akademik', desc: 'Spreadsheet nilai, radar mapel & cetak rapor A4', route: 'grades' as PageRoute, icon: Award },
       { label: 'Papan Tugas & Penilaian', desc: 'Pantau tugas kelas, pengumpulan & nilai', route: 'tasks' as PageRoute, icon: ClipboardList },
       { label: 'Presensi & Rekap Kehadiran', desc: 'Input presensi harian, heatmap & cetak A4', route: 'attendance' as PageRoute, icon: CalendarCheck2 },
       { label: 'Generator Soal Ujian', desc: 'Kisi-kisi, Naskah A/B, Rubrik & Ujian Online', route: 'exam-generator' as PageRoute, icon: FileQuestion },
       { label: 'Generator Perangkat Ajar', desc: 'Modul Ajar, PROTA & CP Kurikulum Merdeka', route: 'generator' as PageRoute, icon: NotebookPen },
       { label: 'Kelola Data Murid', desc: 'Tambah, cari, & import Excel', route: 'students' as PageRoute, icon: GraduationCap },
-      { label: 'Cetak Dokumen A4', desc: 'Surat keterangan & absensi resmi', route: 'documents' as PageRoute, icon: FileText },
+      { label: 'Cetak Dokumen A4', desc: 'Surat keterangan, Google Docs & absensi resmi', route: 'documents' as PageRoute, icon: FileText },
+      { label: 'Administrasi TU & Arsip', desc: 'Upload surat masuk, keluar, arsip & tab kustom TU', route: 'tu-administration' as PageRoute, icon: ClipboardList },
       { label: 'Pengaturan Kop & TTD', desc: 'Logo, kop, TTD & tahun ajaran', route: 'school-settings' as PageRoute, icon: Settings },
     ];
   }, [effectiveRole]);
@@ -434,6 +465,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     return <DashboardSkeleton />;
   }
 
+  const activeSchoolName = schoolSettings.schoolName || institutionConfig.name;
+  const activeSchoolLogo = resolveSchoolLogo(schoolSettings.logoUrl, institutionId);
+  const isAnNaila = institutionId === 'an_naila';
+
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
@@ -441,11 +476,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22 }}
-        className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-emerald-800 via-emerald-700 to-amber-600 p-6 sm:p-8 text-white shadow-lg shadow-emerald-950/15"
+        className={`relative overflow-hidden rounded-2xl bg-gradient-to-r ${
+          isAnNaila
+            ? 'from-teal-800 via-emerald-700 to-amber-600'
+            : 'from-emerald-800 via-emerald-700 to-amber-600'
+        } p-6 sm:p-8 text-white shadow-lg shadow-emerald-950/15`}
       >
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
-            {/* Avatar Profil + Tombol Unggah Foto Cepat untuk Guru, Kepala Sekolah, dan Admin */}
+            {/* Avatar Profil + Tombol Unggah Foto Cepat untuk Semua Peran termasuk Warga Belajar */}
             <div className="relative shrink-0 mt-0.5">
               <InitialAvatar
                 name={effectiveRole === 'murid' && currentStudent ? currentStudent.fullName : profile?.name || 'AK'}
@@ -453,20 +492,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 size="xl"
                 className="ring-2 ring-white/40 shadow-lg"
               />
-              {effectiveRole !== 'murid' && (
-                <button
-                  type="button"
-                  onClick={() => setShowProfilePhotoModal(true)}
-                  title="Unggah / ganti foto profil"
-                  aria-label="Unggah atau ganti foto profil"
-                  className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-xl bg-white text-emerald-800 hover:bg-amber-50 shadow-md border border-emerald-900/10 flex items-center justify-center transition-transform active:scale-95"
-                >
-                  <Camera className="w-4 h-4" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowProfilePhotoModal(true)}
+                title="Unggah / ganti foto profil"
+                aria-label="Unggah atau ganti foto profil"
+                className="absolute -bottom-1.5 -right-1.5 w-8 h-8 rounded-xl bg-white text-emerald-800 hover:bg-amber-50 shadow-md border border-emerald-900/10 flex items-center justify-center transition-transform active:scale-95"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
             </div>
 
             <div className="min-w-0">
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/15 border border-white/25 backdrop-blur-xs mb-2">
+                <img
+                  src={activeSchoolLogo}
+                  alt={`Logo ${activeSchoolName}`}
+                  referrerPolicy="no-referrer"
+                  className="w-5 h-5 rounded bg-white p-0.5 object-contain shrink-0"
+                />
+                <span className="text-xs font-extrabold tracking-wide uppercase text-white">
+                  {activeSchoolName}
+                </span>
+              </div>
               <p className="text-xs sm:text-sm font-medium text-amber-200 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <CalendarDays className="w-4 h-4 shrink-0" />
                 <span>{formattedDate}</span>
@@ -478,24 +526,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               </h2>
               <p className="mt-1.5 text-sm text-emerald-50/90 max-w-2xl">
                 {effectiveRole === 'murid'
-                  ? `Anda masuk sebagai Warga Belajar ${currentStudent?.paket || 'Paket C'} (${currentStudent?.className || ''}). Pantau jadwal belajar dan pengumuman terbaru di sini.`
+                  ? `Anda masuk sebagai Warga Belajar ${activeSchoolName} — ${currentStudent?.paket || 'Paket C'} (${currentStudent?.className || ''}). Pantau jadwal belajar dan pengumuman terbaru di sini.`
                   : effectiveRole === 'guru'
-                    ? `Anda masuk sebagai ${ROLE_LABELS[effectiveRole]}. Kelola jadwal modul dan pantau perkembangan warga belajar di kelas ampuan Anda.`
-                    : `Ringkasan operasional ${schoolSettings.schoolName} (NPSN ${schoolSettings.npsn}) untuk Program Pendidikan Kesetaraan Paket A, B, dan C.`}
+                    ? `Anda masuk sebagai ${ROLE_LABELS[effectiveRole]} di ${activeSchoolName}. Kelola jadwal modul dan pantau perkembangan warga belajar di kelas ampuan Anda.`
+                    : `Ringkasan operasional ${activeSchoolName} (NPSN ${schoolSettings.npsn}) untuk Program Pendidikan Kesetaraan Paket A, B, dan C.`}
               </p>
             </div>
           </div>
           <div className="shrink-0 flex flex-wrap items-center gap-2.5">
-            {effectiveRole !== 'murid' && (
-              <button
-                type="button"
-                onClick={() => setShowProfilePhotoModal(true)}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold text-sm active:scale-[0.98] transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-              >
-                <Camera className="w-4 h-4 shrink-0" />
-                <span>Foto Profil</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowProfilePhotoModal(true)}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white font-semibold text-sm active:scale-[0.98] transition-all inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <Camera className="w-4 h-4 shrink-0" />
+              <span>Foto Profil</span>
+            </button>
             <button
               type="button"
               onClick={handleFocusAssistant}
@@ -520,6 +566,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       <ActivityPhotoShowcase
         photos={activityGalleryPhotos}
         variant="dashboard"
+        schoolName={activeSchoolName}
         canManage={effectiveRole !== 'murid'}
         onManagePhotos={() => setShowGalleryManager(true)}
       />
@@ -529,7 +576,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <h3 className="font-display font-bold text-base text-slate-900 dark:text-white tracking-tight">
-              Ringkasan Statistik Lembaga
+              Ringkasan Statistik {activeSchoolName}
             </h3>
             <AnimatePresence mode="wait">
               <motion.p
@@ -614,6 +661,120 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         </motion.section>
       </AnimatePresence>
 
+      {/* Panel Indikator Kinerja Utama (KPI) Kepala Sekolah per Paket (A, B, C) */}
+      {effectiveRole === 'kepala_pkbm' && (
+        <PrincipalKpiPanel
+          schoolSettings={schoolSettings}
+          principalName={profile?.name || schoolSettings.headmasterName || 'Kepala PKBM'}
+          selectedProgram={selectedProgram}
+          students={students}
+          classes={classes}
+          attendanceSessions={attendanceSessions}
+          gradeRecords={gradeRecords}
+          exams={exams}
+          examSubmissions={examSubmissions}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          onlineClasses={onlineClasses}
+          onlineClassProgress={onlineClassProgress}
+          teachingDocuments={teachingDocuments}
+          onNavigate={onNavigate}
+          onToast={showToast}
+          exportTriggerRef={principalKpiExportRef}
+        />
+      )}
+
+      {/* Panel Proyeksi Kinerja Masa Depan (Prediksi Tren Kelulusan Semester Berikutnya) */}
+      {effectiveRole === 'kepala_pkbm' && (
+        <PrincipalForecastPanel
+          schoolSettings={schoolSettings}
+          selectedProgram={selectedProgram}
+          students={students}
+          classes={classes}
+          gradeRecords={gradeRecords}
+          examSubmissions={examSubmissions}
+          attendanceSessions={attendanceSessions}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          onlineClassProgress={onlineClassProgress}
+          monthlyProgressLogs={monthlyProgressLogs}
+          onNavigate={onNavigate}
+        />
+      )}
+
+      {/* Panel Peringatan Dini Akademik (Kehadiran < 75% atau Nilai Tugas < KKM) */}
+      {effectiveRole === 'kepala_pkbm' && (
+        <PrincipalAcademicEarlyWarningPanel
+          principalUid={profile?.uid || 'kepala_pkbm'}
+          principalName={profile?.name || schoolSettings.headmasterName || 'Kepala PKBM'}
+          selectedProgram={selectedProgram}
+          students={students}
+          teachers={teachers}
+          classes={classes}
+          subjects={subjects}
+          attendanceSessions={attendanceSessions}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          gradeRecords={gradeRecords}
+          onSaveFollowUpLog={saveMonthlyProgressLog}
+          onSendDirectMessage={sendDirectMessage}
+          onNavigate={onNavigate}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Panel Eksekutif Kepala Sekolah / Kepala PKBM */}
+      {effectiveRole === 'kepala_pkbm' && (
+        <PrincipalExecutivePanel
+          schoolSettings={schoolSettings}
+          principalName={profile?.name || schoolSettings.headmasterName || 'Kepala PKBM'}
+          selectedProgram={selectedProgram}
+          students={students}
+          teachers={teachers}
+          classes={classes}
+          assignments={assignments}
+          attendanceSessions={attendanceSessions}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          exams={exams}
+          examSubmissions={examSubmissions}
+          gradeRecords={gradeRecords}
+          teachingDocuments={teachingDocuments}
+          issuedDocuments={issuedDocuments}
+          monthlyProgressLogs={monthlyProgressLogs}
+          onToggleExamPublish={async (exam, nextPublished) => {
+            await saveExamPackage(
+              {
+                ...exam,
+                isOnlinePublished: nextPublished,
+                sentOnlineAt: nextPublished ? new Date().toISOString() : exam.sentOnlineAt,
+              },
+              { announceToStudents: nextPublished }
+            );
+          }}
+          onBroadcastAnnouncement={addAnnouncement}
+          onNavigate={onNavigate}
+          onToast={showToast}
+          onExportKpiPdf={async () => {
+            if (principalKpiExportRef.current) {
+              await principalKpiExportRef.current();
+            }
+          }}
+        />
+      )}
+
+      {/* Jadwal Pelajaran Resmi PKBM (untuk semua Guru dan Siswa) */}
+      {(effectiveRole === 'guru' || effectiveRole === 'murid') && (
+        <OfficialSchedulePanel
+          effectiveRole={effectiveRole}
+          currentTeacher={currentTeacher}
+          currentStudent={currentStudent}
+          profileName={profile?.name || ''}
+          profileClassLabel={profile?.classLabel}
+          classes={classes}
+        />
+      )}
+
       {/* Asisten Siswa AI (posisi utama untuk Murid tepat di bawah ringkasan statistik) */}
       {effectiveRole === 'murid' && (
         <StudentAssistantChatbot
@@ -628,6 +789,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           announcements={visibleAnnouncements}
           onNavigate={onNavigate}
           inputRef={assistantInputRef}
+        />
+      )}
+
+      {/* Rekomendasi Modul Belajar Tambahan Berbasis AI untuk Murid */}
+      {effectiveRole === 'murid' && (
+        <StudentAiModuleRecommendations
+          student={currentStudent}
+          profileUid={profile?.uid}
+          fallbackName={profile?.name || 'Warga Belajar'}
+          classes={classes}
+          subjects={subjects}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          gradeRecords={gradeRecords}
+          onlineClasses={onlineClasses}
+          teachingDocuments={teachingDocuments}
+          onNavigate={onNavigate}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Pusat Tugas AI Guru (Pembuatan Soal Tugas AI & Penilaian Tugas AI langsung di Dasbor) */}
+      {effectiveRole !== 'murid' && (
+        <TeacherDashboardTaskAiHub
+          effectiveRole={effectiveRole}
+          currentTeacher={currentTeacher}
+          profileName={profile?.name || 'Guru / Tutor'}
+          profileUid={profile?.uid || 'teacher_default'}
+          selectedProgram={selectedProgram}
+          tasks={tasks}
+          taskSubmissions={taskSubmissions}
+          classes={classes}
+          onlineClasses={onlineClasses}
+          subjects={subjects}
+          assignments={assignments}
+          scopedAssignments={scopedAssignments}
+          onUploadTaskFile={uploadTaskFile}
+          onSaveTask={async (payload, announce) => {
+            await saveTask(payload, { announce });
+          }}
+          onReviewTaskSubmission={reviewTaskSubmission}
+          onNavigate={onNavigate}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Rekap Nilai Ujian & Ulangan Siswa per Kelas untuk Guru Pelaksana & Pengelola */}
+      {effectiveRole !== 'murid' && (
+        <TeacherExamScoresPanel
+          effectiveRole={effectiveRole}
+          currentTeacher={currentTeacher}
+          profileName={profile?.name || 'Guru / Tutor'}
+          profileUid={profile?.uid || ''}
+          selectedProgram={selectedProgram}
+          schoolSettings={schoolSettings}
+          exams={exams}
+          examSubmissions={examSubmissions}
+          students={students}
+          classes={classes}
+          teachers={teachers}
+          scopedAssignments={scopedAssignments}
+          onNavigate={onNavigate}
+          onToast={showToast}
         />
       )}
 
@@ -853,6 +1077,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
         </section>
       </div>
+
+      {/* Visualisasi Statistik Rata-rata Nilai Siswa per Mata Pelajaran (Recharts) */}
+      <SubjectGradeAverageChart
+        gradeRecords={gradeRecords}
+        subjects={subjects}
+        effectiveRole={effectiveRole}
+        currentStudent={currentStudent}
+        selectedProgram={selectedProgram}
+        onProgramChange={effectiveRole !== 'murid' ? setSelectedProgram : undefined}
+        onNavigate={onNavigate}
+        reducedMotion={motionProfile.reducedMotion}
+      />
 
       {/* Asisten Siswa AI (tersedia juga di Dashboard untuk Admin, Kepala PKBM, & Guru) */}
       {effectiveRole !== 'murid' && (

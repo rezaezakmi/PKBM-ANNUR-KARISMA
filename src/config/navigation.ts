@@ -6,11 +6,15 @@ import {
   ClipboardCheck,
   ClipboardList,
   ClipboardPen,
+  Database,
+  FileBarChart2,
   FileCheck2,
   FileText,
+  FolderArchive,
   GraduationCap,
   KeyRound,
   LayoutDashboard,
+  MessageCircle,
   MonitorPlay,
   NotebookPen,
   Settings,
@@ -40,6 +44,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     label: 'Dasbor Utama',
     shortLabel: 'Dasbor',
     icon: LayoutDashboard,
+    roles: ['admin', 'kepala_pkbm', 'guru', 'murid'],
+  },
+  {
+    id: 'chat',
+    label: 'Pesan Guru & Siswa',
+    shortLabel: 'Chat',
+    icon: MessageCircle,
     roles: ['admin', 'kepala_pkbm', 'guru', 'murid'],
   },
   {
@@ -99,6 +110,13 @@ export const NAV_ITEMS: NavItemConfig[] = [
     roles: ['admin', 'kepala_pkbm', 'guru', 'murid'],
   },
   {
+    id: 'monthly-report',
+    label: 'Laporan Bulanan',
+    shortLabel: 'Laporan',
+    icon: FileBarChart2,
+    roles: ['admin', 'kepala_pkbm', 'guru', 'murid'],
+  },
+  {
     id: 'grades',
     label: 'Penilaian & Rapor',
     shortLabel: 'Rapor',
@@ -121,8 +139,8 @@ export const NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'online-exams',
-    label: 'Ujian Online',
-    shortLabel: 'Ujian',
+    label: 'Ujian & UH PG',
+    shortLabel: 'Ujian & UH',
     icon: FileCheck2,
     roles: ['murid'],
   },
@@ -132,6 +150,20 @@ export const NAV_ITEMS: NavItemConfig[] = [
     shortLabel: 'Dokumen',
     icon: FileText,
     roles: ['admin', 'kepala_pkbm', 'guru', 'murid'],
+  },
+  {
+    id: 'document-archive',
+    label: 'Database Surat',
+    shortLabel: 'Arsip Surat',
+    icon: Database,
+    roles: ['admin', 'kepala_pkbm', 'guru'],
+  },
+  {
+    id: 'tu-administration',
+    label: 'Administrasi TU',
+    shortLabel: 'Admin TU',
+    icon: FolderArchive,
+    roles: ['admin', 'kepala_pkbm'],
   },
   {
     id: 'accounts',
@@ -152,15 +184,18 @@ export const NAV_ITEMS: NavItemConfig[] = [
 export function getNavItemsForRole(role: UserRole): NavItemConfig[] {
   return NAV_ITEMS.filter((item) => item.roles.includes(role)).map((item) => {
     if (role === 'murid') {
+      if (item.id === 'chat') return { ...item, label: 'Chat Guru & Admin', shortLabel: 'Chat' };
       if (item.id === 'students') return { ...item, label: 'Data Diri Saya', shortLabel: 'Profil' };
       if (item.id === 'assignments') return { ...item, label: 'Jadwal Belajar', shortLabel: 'Jadwal' };
       if (item.id === 'online-classes') return { ...item, label: 'Kelas Online', shortLabel: 'Kelas Online' };
       if (item.id === 'attendance') return { ...item, label: 'Presensi Saya', shortLabel: 'Presensi' };
       if (item.id === 'tasks') return { ...item, label: 'Tugas & Beranda', shortLabel: 'Tugas' };
+      if (item.id === 'monthly-report') return { ...item, label: 'Aktivitas Bulanan', shortLabel: 'Bulanan' };
       if (item.id === 'grades') return { ...item, label: 'Nilai & Rapor Saya', shortLabel: 'Rapor' };
       if (item.id === 'documents') return { ...item, label: 'Kartu & Surat', shortLabel: 'Surat' };
     }
     if (role === 'guru') {
+      if (item.id === 'chat') return { ...item, label: 'Chat Siswa', shortLabel: 'Chat' };
       if (item.id === 'assignments') return { ...item, label: 'Mapel & Kelas Saya', shortLabel: 'Mengajar' };
       if (item.id === 'students') return { ...item, label: 'Murid Ampuan', shortLabel: 'Murid' };
     }

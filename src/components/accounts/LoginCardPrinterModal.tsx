@@ -35,6 +35,7 @@ import {
   findStoredCredentialForAccount,
   mergeCredentialsMaps,
 } from '../../utils/credentialStore';
+import { getStoredInstitutionId, INSTITUTION_CONFIGS } from '../../lib/institution';
 import {
   extractPaketFromText,
   resolveStudentPlacement,
@@ -160,7 +161,7 @@ export const LoginCardPrinterModal: React.FC<LoginCardPrinterModalProps> = ({
     if (custom) return custom.replace(/^https?:\/\//i, '');
     return typeof window !== 'undefined'
       ? window.location.host
-      : 'pkbm-annurkarisma.sch.id';
+      : INSTITUTION_CONFIGS[getStoredInstitutionId()].websiteDomain;
   }, [schoolSettings.website]);
 
   const studentLookup = useMemo(() => {

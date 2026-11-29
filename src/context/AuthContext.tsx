@@ -14,8 +14,29 @@ import {
   isValidUsernameFormat,
   normalizeUsername,
 } from '../lib/firebase';
+import {
+  getOtherInstitutionId,
+  getStoredInstitutionId,
+  INSTITUTION_CONFIGS,
+  InstitutionConfig,
+  InstitutionId,
+  isDemoTextLabel,
+  setStoredInstitutionId,
+  tenantDoc,
+} from '../lib/institution';
+import {
+  deriveActivationClaimToken,
+  migratePendingUidReferencesAfterActivation,
+} from '../services/accountService';
 import { UserProfile, UserRole } from '../types/siakad';
 import { saveStoredCredentials } from '../utils/credentialStore';
+import {
+  clearSwSyncContext,
+  enqueueOfflineMutation,
+  isLikelyOfflineError,
+} from '../utils/offlineSyncQueue';
+import { clearSwTaskNotifState } from '../utils/taskPushNotifications';
+import { playLoginSuccess, playLogout } from '../utils/soundEffects';
 
 export type AuthMode = 'firebase';
 
@@ -34,20 +55,30 @@ interface ThrottleState {
 interface AuthContextValue {
   firebaseUser: User | null;
   profile: UserProfile | null;
+  institutionId: InstitutionId;
+  institutionConfig: InstitutionConfig;
+  setInstitutionId: (id: InstitutionId) => void;
   effectiveRole: UserRole;
   authMode: AuthMode | null;
   loading: boolean;
   setupCompleted: boolean;
+  setupStatusByInstitution: Record<InstitutionId, boolean>;
   checkingSetup: boolean;
   isBootstrappedAdmin: boolean;
   cooldownSeconds: number;
-  loginWithUsername: (username: string, password: string) => Promise<LoginResult>;
+  loginWithUsername: (
+    username: string,
+    password: string,
+    targetInstitutionId?: InstitutionId
+  ) => Promise<LoginResult>;
   setupFirstAdmin: (params: {
     name: string;
     username: string;
     password: string;
+    institutionId?: InstitutionId;
   }) => Promise<LoginResult>;
   updateOwnProfileAvatar: (avatarUrl: string) => Promise<void>;
+  updateOwnBasicIdentity: (params: { name: string; email?: string }) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -101,11 +132,20 @@ function recordFailedAttempt(): { failures: number; waitSeconds: number } {
   return { failures, waitSeconds };
 }
 
-function mapSnapshotToProfile(uid: string, data: Record<string, unknown>): UserProfile {
+function mapSnapshotToProfile(
+  uid: string,
+  data: Record<string, unknown>,
+  institutionId: InstitutionId
+): UserProfile {
   const toIso = (val: unknown): string | undefined => {
     if (!val) return undefined;
     if (typeof val === 'string') return val;
-    if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    if (
+      typeof val === 'object' &&
+      val !== null &&
+      'toDate' in val &&
+      typeof (val as { toDate: () => Date }).toDate === 'function'
+    ) {
       return (val as { toDate: () => Date }).toDate().toISOString();
     }
     return undefined;
@@ -113,6 +153,7 @@ function mapSnapshotToProfile(uid: string, data: Record<string, unknown>): UserP
 
   return {
     uid: String(data.uid || uid),
+    institutionId,
     username: String(data.username || ''),
     internalEmail: String(data.internalEmail || ''),
     name: String(data.name || 'Pengguna SIAKAD'),
@@ -123,19 +164,54 @@ function mapSnapshotToProfile(uid: string, data: Record<string, unknown>): UserP
     nip: typeof data.nip === 'string' ? data.nip : undefined,
     linkedEntityId: typeof data.linkedEntityId === 'string' ? data.linkedEntityId : undefined,
     classLabel: typeof data.classLabel === 'string' ? data.classLabel : undefined,
-    avatarUrl: typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl : undefined,
+    avatarUrl:
+      typeof data.avatarUrl === 'string' && data.avatarUrl.trim() ? data.avatarUrl : undefined,
+    pendingActivation: data.pendingActivation === true,
+    activationToken: typeof data.activationToken === 'string' ? data.activationToken : undefined,
+    previousPendingUid:
+      typeof data.previousPendingUid === 'string' ? data.previousPendingUid : undefined,
     lastLoginAt: toIso(data.lastLoginAt),
     createdAt: toIso(data.createdAt),
     updatedAt: toIso(data.updatedAt),
   };
 }
 
+function normalizeOfficialAdminProfileName(
+  loadedProfile: UserProfile,
+  uid: string,
+  institutionId: InstitutionId
+): UserProfile {
+  if (
+    institutionId === 'annur_karisma' &&
+    loadedProfile.role === 'admin' &&
+    isDemoTextLabel(loadedProfile.name)
+  ) {
+    const officialName = 'Admin PKBM Annur Karisma';
+    updateDoc(tenantDoc(db, institutionId, 'users', uid), {
+      name: officialName,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    updateDoc(tenantDoc(db, institutionId, 'login_card_credentials', uid), {
+      name: officialName,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    return { ...loadedProfile, name: officialName };
+  }
+  return loadedProfile;
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [institutionId, setInstitutionIdState] = useState<InstitutionId>(getStoredInstitutionId);
   const [authMode, setAuthMode] = useState<AuthMode | null>(null);
   const [loading, setLoading] = useState(true);
-  const [setupCompleted, setSetupCompleted] = useState(true);
+  const [setupStatusByInstitution, setSetupStatusByInstitution] = useState<
+    Record<InstitutionId, boolean>
+  >({
+    annur_karisma: true,
+    an_naila: true,
+  });
   const [checkingSetup, setCheckingSetup] = useState(true);
   const [cooldownSeconds, setCooldownSeconds] = useState<number>(() => {
     const { lockedUntil } = readThrottle();
@@ -143,6 +219,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const isProvisioningFirstAdminRef = useRef(false);
+  const activeInstitutionRef = useRef<InstitutionId>(institutionId);
+
+  const setInstitutionId = (nextId: InstitutionId) => {
+    activeInstitutionRef.current = nextId;
+    setInstitutionIdState(nextId);
+    setStoredInstitutionId(nextId);
+  };
 
   // Live countdown timer for login cooldown
   useEffect(() => {
@@ -155,20 +238,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearInterval(timer);
   }, [cooldownSeconds]);
 
-  // Check one-time Admin initialization lock
+  // Check independent one-time Admin initialization locks for BOTH institutions
   useEffect(() => {
     let active = true;
+    const checkSingleInstitution = async (
+      setupDocId: string
+    ): Promise<'initialized' | 'not_initialized' | 'error'> => {
+      try {
+        const snap = await getDoc(doc(db, 'system_config', setupDocId));
+        return snap.exists() && snap.data()?.adminInitialized === true
+          ? 'initialized'
+          : 'not_initialized';
+      } catch {
+        return 'error';
+      }
+    };
+
     const checkSetupStatus = async () => {
       try {
-        const setupSnap = await getDoc(doc(db, 'system_config', 'auth_setup'));
+        const [annurState, annailaState] = await Promise.all([
+          checkSingleInstitution(INSTITUTION_CONFIGS.annur_karisma.setupDocId),
+          checkSingleInstitution(INSTITUTION_CONFIGS.an_naila.setupDocId),
+        ]);
         if (active) {
-          setSetupCompleted(setupSnap.exists() && setupSnap.data()?.adminInitialized === true);
+          setSetupStatusByInstitution((prev) => ({
+            annur_karisma:
+              annurState === 'error' ? prev.annur_karisma : annurState === 'initialized',
+            an_naila:
+              annailaState === 'error' ? prev.an_naila : annailaState === 'initialized',
+          }));
         }
       } catch (err) {
         console.warn('Gagal memeriksa status setup admin awal:', err);
-        if (active) {
-          setSetupCompleted(true);
-        }
       } finally {
         if (active) {
           setCheckingSetup(false);
@@ -196,11 +297,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const userDocRef = doc(db, 'users', user.uid);
-        const snap = await getDoc(userDocRef);
+        // Deteksi lembaga milik UID yang login secara akurat:
+        // utamakan domain email internal, lalu fallback periksa lembaga yang tersimpan & lembaga lainnya.
+        const emailLower = (user.email || '').toLowerCase();
+        const inferredFromEmail: InstitutionId | null = emailLower.endsWith(
+          `@${INSTITUTION_CONFIGS.an_naila.emailDomain}`
+        )
+          ? 'an_naila'
+          : emailLower.endsWith(`@${INSTITUTION_CONFIGS.annur_karisma.emailDomain}`)
+            ? 'annur_karisma'
+            : null;
 
-        if (!snap.exists()) {
-          // Akun Auth yatim atau sudah direset password-nya -> keluarkan sesi
+        const firstTry: InstitutionId = inferredFromEmail || activeInstitutionRef.current;
+        const secondTry: InstitutionId = getOtherInstitutionId(firstTry);
+
+        let resolvedInstitution: InstitutionId | null = null;
+        let resolvedData: Record<string, unknown> | null = null;
+
+        const firstSnap = await getDoc(tenantDoc(db, firstTry, 'users', user.uid)).catch(() => null);
+        if (firstSnap && firstSnap.exists()) {
+          resolvedInstitution = firstTry;
+          resolvedData = firstSnap.data() as Record<string, unknown>;
+        } else {
+          const secondSnap = await getDoc(tenantDoc(db, secondTry, 'users', user.uid)).catch(
+            () => null
+          );
+          if (secondSnap && secondSnap.exists()) {
+            resolvedInstitution = secondTry;
+            resolvedData = secondSnap.data() as Record<string, unknown>;
+          }
+        }
+
+        if (!resolvedInstitution || !resolvedData) {
           await signOut(auth).catch(() => {});
           setProfile(null);
           setAuthMode(null);
@@ -208,8 +336,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
-        const loadedProfile = mapSnapshotToProfile(user.uid, snap.data() as Record<string, unknown>);
-        if (loadedProfile.status !== 'Aktif') {
+        const rawProfile = mapSnapshotToProfile(user.uid, resolvedData, resolvedInstitution);
+        if (rawProfile.status !== 'Aktif') {
           await signOut(auth).catch(() => {});
           setProfile(null);
           setAuthMode(null);
@@ -217,6 +345,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
+        const loadedProfile = normalizeOfficialAdminProfileName(
+          rawProfile,
+          user.uid,
+          resolvedInstitution
+        );
+
+        activeInstitutionRef.current = resolvedInstitution;
+        setInstitutionIdState(resolvedInstitution);
+        setStoredInstitutionId(resolvedInstitution);
         setProfile(loadedProfile);
         setAuthMode('firebase');
         setLoading(false);
@@ -235,7 +372,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     name,
     username,
     password,
+    institutionId: requestedInstitutionId,
   }) => {
+    const targetInst: InstitutionId = requestedInstitutionId || activeInstitutionRef.current;
+    const targetConfig = INSTITUTION_CONFIGS[targetInst];
     const cleanName = name.trim();
     const cleanUsername = normalizeUsername(username);
 
@@ -249,7 +389,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ) {
       return {
         ok: false,
-        error: 'Username harus huruf kecil tanpa spasi (3–40 karakter, hanya huruf, angka, titik, _ atau -).',
+        error:
+          'Username harus huruf kecil tanpa spasi (3–40 karakter, hanya huruf, angka, titik, _ atau -).',
       };
     }
     if (password.length < 6) {
@@ -257,16 +398,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const existingSetup = await getDoc(doc(db, 'system_config', 'auth_setup'));
+      const existingSetup = await getDoc(doc(db, 'system_config', targetConfig.setupDocId));
       if (existingSetup.exists()) {
-        setSetupCompleted(true);
+        setSetupStatusByInstitution((prev) => ({ ...prev, [targetInst]: true }));
         return {
           ok: false,
-          error: 'Setup Admin pertama sudah selesai dan terkunci. Silakan masuk menggunakan halaman Login.',
+          error: `Setup Admin pertama untuk ${targetConfig.name} sudah selesai dan terkunci. Silakan masuk menggunakan halaman Login.`,
         };
       }
 
-      const internalEmail = buildInternalEmail(cleanUsername, 1);
+      const internalEmail = buildInternalEmail(cleanUsername, 1, undefined, targetInst);
       isProvisioningFirstAdminRef.current = true;
 
       const cred = await createUserWithEmailAndPassword(auth, internalEmail, password);
@@ -280,24 +421,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         role: 'admin' as const,
         status: 'Aktif' as const,
         authVersion: 1,
-        nip: 'ADM-001',
+        nip: targetInst === 'an_naila' ? 'ADM-AN-001' : 'ADM-001',
         createdBy: uid,
         lastLoginAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
 
-      await setDoc(doc(db, 'users', uid), adminDocPayload);
-      await setDoc(doc(db, 'account_lookups', cleanUsername), {
+      await setDoc(tenantDoc(db, targetInst, 'users', uid), adminDocPayload);
+      await setDoc(tenantDoc(db, targetInst, 'account_lookups', cleanUsername), {
         username: cleanUsername,
         internalEmail,
         updatedAt: serverTimestamp(),
       });
-      await setDoc(doc(db, 'system_config', 'auth_setup'), {
+      await setDoc(doc(db, 'system_config', targetConfig.setupDocId), {
         adminInitialized: true,
         initializedAt: serverTimestamp(),
       });
-      await setDoc(doc(db, 'login_card_credentials', uid), {
+      await setDoc(tenantDoc(db, targetInst, 'login_card_credentials', uid), {
         uid,
         username: cleanUsername,
         name: cleanName.slice(0, 120),
@@ -306,32 +447,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
-      saveStoredCredentials([
-        {
-          uid,
-          name: cleanName.slice(0, 120),
-          username: cleanUsername,
-          password: password.slice(0, 64),
-          role: 'admin',
-          issuedAt: new Date().toISOString(),
-        },
-      ]);
+      saveStoredCredentials(
+        [
+          {
+            uid,
+            name: cleanName.slice(0, 120),
+            username: cleanUsername,
+            password: password.slice(0, 64),
+            role: 'admin',
+            issuedAt: new Date().toISOString(),
+          },
+        ],
+        targetInst
+      );
 
       const createdProfile: UserProfile = {
         uid,
+        institutionId: targetInst,
         username: cleanUsername,
         internalEmail,
         name: cleanName.slice(0, 120),
         role: 'admin',
         status: 'Aktif',
         authVersion: 1,
-        nip: 'ADM-001',
+        nip: adminDocPayload.nip,
         lastLoginAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
-      setSetupCompleted(true);
+      activeInstitutionRef.current = targetInst;
+      setInstitutionIdState(targetInst);
+      setStoredInstitutionId(targetInst);
+      setSetupStatusByInstitution((prev) => ({ ...prev, [targetInst]: true }));
       setProfile(createdProfile);
       setAuthMode('firebase');
       setLoading(false);
@@ -341,6 +489,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: true };
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
+      const rawMessage = err instanceof Error ? err.message : String(err || '');
+      const lowerMessage = rawMessage.toLowerCase();
+      if (
+        code === 'resource-exhausted' ||
+        lowerMessage.includes('quota') ||
+        lowerMessage.includes('free daily read units')
+      ) {
+        return {
+          ok: false,
+          error:
+            'Kuota harian pembacaan database Firestore (paket gratis) telah tercapai. Data sekolah Anda tetap aman dan tidak terhapus. Kuota akan reset otomatis besok, atau upgrade database melalui Firebase Console.',
+        };
+      }
       if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
         return {
           ok: false,
@@ -367,7 +528,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithUsername = async (rawUsername: string, password: string): Promise<LoginResult> => {
+  const loginWithUsername = async (
+    rawUsername: string,
+    password: string,
+    targetInstitutionId?: InstitutionId
+  ): Promise<LoginResult> => {
+    const targetInst: InstitutionId = targetInstitutionId || activeInstitutionRef.current;
+    const targetConfig = INSTITUTION_CONFIGS[targetInst];
+
     const throttle = readThrottle();
     if (throttle.lockedUntil > Date.now()) {
       const remaining = Math.ceil((throttle.lockedUntil - Date.now()) / 1000);
@@ -384,7 +552,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { ok: false, error: 'Username dan password wajib diisi.' };
     }
 
-    // Jika username mengandung spasi/huruf aneh tetap tampilkan pesan error generik & aman
     if (!isValidUsernameFormat(cleanUsername) || rawUsername.trim().includes(' ')) {
       const { waitSeconds } = recordFailedAttempt();
       if (waitSeconds > 0) setCooldownSeconds(waitSeconds);
@@ -393,13 +560,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cooldownSeconds: waitSeconds,
         error:
           waitSeconds > 0
-            ? `Username atau password salah. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
-            : 'Username atau password salah.',
+            ? `Username atau password salah untuk ${targetConfig.name}. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
+            : `Username atau password salah untuk ${targetConfig.name}.`,
       };
     }
 
     try {
-      const lookupSnap = await getDoc(doc(db, 'account_lookups', cleanUsername));
+      const lookupSnap = await getDoc(
+        tenantDoc(db, targetInst, 'account_lookups', cleanUsername)
+      );
       if (!lookupSnap.exists()) {
         const { waitSeconds } = recordFailedAttempt();
         if (waitSeconds > 0) setCooldownSeconds(waitSeconds);
@@ -408,58 +577,210 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           cooldownSeconds: waitSeconds,
           error:
             waitSeconds > 0
-              ? `Username atau password salah. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
-              : 'Username atau password salah.',
+              ? `Username atau password salah untuk ${targetConfig.name}. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
+              : `Username atau password salah untuk ${targetConfig.name}. Pastikan Anda memilih portal lembaga yang sesuai.`,
         };
       }
 
-      const internalEmail = String(lookupSnap.data()?.internalEmail || '');
+      const lookupData = lookupSnap.data();
+      const internalEmail = String(lookupData?.internalEmail || '');
+      const pendingUidFromLookup =
+        typeof lookupData?.pendingUid === 'string' ? lookupData.pendingUid.trim() : '';
       if (!internalEmail) {
         const { waitSeconds } = recordFailedAttempt();
         if (waitSeconds > 0) setCooldownSeconds(waitSeconds);
         return {
           ok: false,
           cooldownSeconds: waitSeconds,
-          error: 'Username atau password salah.',
+          error: `Username atau password salah untuk ${targetConfig.name}.`,
         };
       }
 
-      const cred = await signInWithEmailAndPassword(auth, internalEmail, password);
-      const userSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      // Pastikan onAuthStateChanged membaca lembaga target terlebih dahulu
+      activeInstitutionRef.current = targetInst;
+      setInstitutionIdState(targetInst);
+      setStoredInstitutionId(targetInst);
 
-      if (!userSnap.exists()) {
-        // Kredensial lama yang sudah diganti admin saat reset password
+      let signedInUser: User | null = null;
+      let resolvedUserData: Record<string, unknown> | null = null;
+
+      // Alur Aktivasi Mandiri Login Pertama (JIT) untuk akun yang dibuat massal tanpa batas rate-limit Auth
+      if (pendingUidFromLookup) {
+        try {
+          const claimToken = await deriveActivationClaimToken({
+            institutionId: targetInst,
+            username: cleanUsername,
+            internalEmail,
+            password,
+          });
+          const pendingSnap = await getDoc(
+            tenantDoc(db, targetInst, 'pending_activations', claimToken)
+          ).catch(() => null);
+
+          if (pendingSnap && pendingSnap.exists()) {
+            const pendingData = pendingSnap.data() as Record<string, unknown>;
+            const tokenMatchesLookup =
+              String(pendingData.username || '') === cleanUsername &&
+              String(pendingData.internalEmail || '') === internalEmail;
+
+            if (tokenMatchesLookup) {
+              if (pendingData.status !== 'Aktif') {
+                return {
+                  ok: false,
+                  error:
+                    'Akun Anda sedang dinonaktifkan oleh admin sekolah. Hubungi admin untuk mengaktifkan kembali.',
+                };
+              }
+
+              isProvisioningFirstAdminRef.current = true;
+              try {
+                let cred;
+                try {
+                  cred = await createUserWithEmailAndPassword(auth, internalEmail, password);
+                } catch (createErr: unknown) {
+                  const createCode = (createErr as { code?: string })?.code || '';
+                  if (createCode === 'auth/email-already-in-use') {
+                    cred = await signInWithEmailAndPassword(auth, internalEmail, password);
+                  } else {
+                    throw createErr;
+                  }
+                }
+
+                const realUid = cred.user.uid;
+                const existingRealUserSnap = await getDoc(
+                  tenantDoc(db, targetInst, 'users', realUid)
+                ).catch(() => null);
+
+                if (existingRealUserSnap && existingRealUserSnap.exists()) {
+                  resolvedUserData = existingRealUserSnap.data() as Record<string, unknown>;
+                } else {
+                  const newUserPayload: Record<string, unknown> = {
+                    uid: realUid,
+                    username: String(pendingData.username),
+                    internalEmail: String(pendingData.internalEmail),
+                    name: String(pendingData.name),
+                    role: pendingData.role as UserRole,
+                    status: 'Aktif',
+                    authVersion:
+                      typeof pendingData.authVersion === 'number' ? pendingData.authVersion : 1,
+                    pendingActivation: false,
+                    activationToken: claimToken,
+                    previousPendingUid: String(pendingData.pendingUid),
+                    createdBy: String(pendingData.createdBy || realUid),
+                    lastLoginAt: serverTimestamp(),
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  };
+                  if (typeof pendingData.nis === 'string' && pendingData.nis.trim()) {
+                    newUserPayload.nis = pendingData.nis.trim();
+                  }
+                  if (typeof pendingData.nip === 'string' && pendingData.nip.trim()) {
+                    newUserPayload.nip = pendingData.nip.trim();
+                  }
+                  if (
+                    typeof pendingData.linkedEntityId === 'string' &&
+                    pendingData.linkedEntityId.trim()
+                  ) {
+                    newUserPayload.linkedEntityId = pendingData.linkedEntityId.trim();
+                  }
+                  if (
+                    typeof pendingData.classLabel === 'string' &&
+                    pendingData.classLabel.trim()
+                  ) {
+                    newUserPayload.classLabel = pendingData.classLabel.trim();
+                  }
+
+                  await setDoc(tenantDoc(db, targetInst, 'users', realUid), newUserPayload);
+                  resolvedUserData = {
+                    ...newUserPayload,
+                    lastLoginAt: new Date().toISOString(),
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString(),
+                  };
+                }
+
+                await migratePendingUidReferencesAfterActivation({
+                  realUid,
+                  pendingUid: String(pendingData.pendingUid),
+                  role: (pendingData.role as UserRole) || 'murid',
+                  linkedEntityId:
+                    typeof pendingData.linkedEntityId === 'string'
+                      ? pendingData.linkedEntityId
+                      : undefined,
+                  username: cleanUsername,
+                  activationToken: claimToken,
+                  institutionId: targetInst,
+                }).catch(() => {});
+
+                signedInUser = cred.user;
+              } finally {
+                isProvisioningFirstAdminRef.current = false;
+              }
+            }
+          }
+        } catch (jitErr: unknown) {
+          const jitCode = (jitErr as { code?: string })?.code || '';
+          if (
+            jitCode === 'auth/operation-not-allowed' ||
+            jitCode === 'auth/configuration-not-found' ||
+            jitCode === 'auth/too-many-requests'
+          ) {
+            throw jitErr;
+          }
+          // Jika aktivasi gagal selain error provider/rate-limit, lanjutkan ke alur login standar
+        }
+      }
+
+      if (!signedInUser) {
+        const cred = await signInWithEmailAndPassword(auth, internalEmail, password);
+        signedInUser = cred.user;
+        const userSnap = await getDoc(tenantDoc(db, targetInst, 'users', signedInUser.uid));
+
+        if (!userSnap.exists()) {
+          await signOut(auth).catch(() => {});
+          const { waitSeconds } = recordFailedAttempt();
+          if (waitSeconds > 0) setCooldownSeconds(waitSeconds);
+          return {
+            ok: false,
+            cooldownSeconds: waitSeconds,
+            error: `Username atau password salah untuk ${targetConfig.name}.`,
+          };
+        }
+
+        resolvedUserData = userSnap.data() as Record<string, unknown>;
+      }
+
+      const rawLoadedProfile = mapSnapshotToProfile(
+        signedInUser.uid,
+        resolvedUserData || {},
+        targetInst
+      );
+
+      if (rawLoadedProfile.status !== 'Aktif') {
         await signOut(auth).catch(() => {});
-        const { waitSeconds } = recordFailedAttempt();
-        if (waitSeconds > 0) setCooldownSeconds(waitSeconds);
         return {
           ok: false,
-          cooldownSeconds: waitSeconds,
-          error: 'Username atau password salah.',
+          error:
+            'Akun Anda sedang dinonaktifkan oleh admin sekolah. Hubungi admin untuk mengaktifkan kembali.',
         };
       }
 
-      const userData = userSnap.data() as Record<string, unknown>;
-      const loadedProfile = mapSnapshotToProfile(cred.user.uid, userData);
-
-      if (loadedProfile.status !== 'Aktif') {
-        await signOut(auth).catch(() => {});
-        return {
-          ok: false,
-          error: 'Akun Anda sedang dinonaktifkan oleh admin sekolah. Hubungi admin untuk mengaktifkan kembali.',
-        };
-      }
+      const loadedProfile = normalizeOfficialAdminProfileName(
+        rawLoadedProfile,
+        signedInUser.uid,
+        targetInst
+      );
 
       clearThrottle();
       setCooldownSeconds(0);
 
-      // Catat waktu login terakhir
-      updateDoc(doc(db, 'users', cred.user.uid), {
+      updateDoc(tenantDoc(db, targetInst, 'users', signedInUser.uid), {
         lastLoginAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
 
-      // Sinkronkan password terverifikasi ke login_card_credentials agar Kartu Login tidak pernah kosong/tersembunyi
+      const cred = { user: signedInUser };
+
       if (password.length >= 6 && password.length <= 64) {
         const cardPayload: Record<string, unknown> = {
           uid: cred.user.uid,
@@ -473,19 +794,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (loadedProfile.classLabel?.trim()) {
           cardPayload.classLabel = loadedProfile.classLabel.trim().slice(0, 120);
         }
-        setDoc(doc(db, 'login_card_credentials', cred.user.uid), cardPayload).catch(() => {});
+        setDoc(
+          tenantDoc(db, targetInst, 'login_card_credentials', cred.user.uid),
+          cardPayload
+        ).catch(() => {});
         if (loadedProfile.role === 'admin') {
-          saveStoredCredentials([
-            {
-              uid: cred.user.uid,
-              name: loadedProfile.name.trim().slice(0, 120),
-              username: loadedProfile.username,
-              password,
-              role: loadedProfile.role,
-              classLabel: loadedProfile.classLabel,
-              issuedAt: new Date().toISOString(),
-            },
-          ]);
+          saveStoredCredentials(
+            [
+              {
+                uid: cred.user.uid,
+                name: loadedProfile.name.trim().slice(0, 120),
+                username: loadedProfile.username,
+                password,
+                role: loadedProfile.role,
+                classLabel: loadedProfile.classLabel,
+                issuedAt: new Date().toISOString(),
+              },
+            ],
+            targetInst
+          );
         }
       }
 
@@ -496,9 +823,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setProfile(updatedProfile);
       setAuthMode('firebase');
       setLoading(false);
+      playLoginSuccess();
       return { ok: true };
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
+      const rawMessage = err instanceof Error ? err.message : String(err || '');
+      const lowerMessage = rawMessage.toLowerCase();
+      if (
+        code === 'resource-exhausted' ||
+        lowerMessage.includes('quota') ||
+        lowerMessage.includes('free daily read units')
+      ) {
+        return {
+          ok: false,
+          error:
+            'Kuota harian pembacaan database Firestore (paket gratis) telah tercapai. Data sekolah Anda tetap aman dan tidak terhapus. Kuota akan reset otomatis besok, atau upgrade database melalui Firebase Console.',
+        };
+      }
+      if (isLikelyOfflineError(err)) {
+        return {
+          ok: false,
+          error:
+            'Koneksi ke server database sedang offline atau terganggu. Periksa jaringan internet Anda lalu coba masuk kembali.',
+        };
+      }
       if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
         return {
           ok: false,
@@ -513,7 +861,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return {
           ok: false,
           cooldownSeconds: 60,
-          error: 'Terlalu banyak percobaan login gagal. Silakan tunggu 60 detik sebelum mencoba kembali.',
+          error:
+            'Terlalu banyak percobaan login gagal. Silakan tunggu 60 detik sebelum mencoba kembali.',
         };
       }
 
@@ -525,8 +874,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cooldownSeconds: waitSeconds,
         error:
           waitSeconds > 0
-            ? `Username atau password salah. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
-            : 'Username atau password salah.',
+            ? `Username atau password salah untuk ${targetConfig.name}. Terlalu banyak percobaan gagal, tunggu ${waitSeconds} detik.`
+            : `Username atau password salah untuk ${targetConfig.name}.`,
       };
     }
   };
@@ -535,17 +884,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !profile) {
       throw new Error('Sesi pengguna tidak ditemukan. Silakan masuk ulang.');
     }
-    if (profile.role === 'murid') {
-      throw new Error('Unggah foto profil tersedia untuk akun Guru, Kepala Sekolah, dan Admin.');
-    }
     const cleanUrl = avatarUrl.trim();
     if (cleanUrl.length > 118000) {
       throw new Error('Ukuran foto profil melebihi batas penyimpanan (maks ~115 KB).');
     }
-    await updateDoc(doc(db, 'users', firebaseUser.uid), {
-      avatarUrl: cleanUrl,
-      updatedAt: serverTimestamp(),
-    });
+    const activeInst = profile.institutionId || institutionId;
+    const queueAvatarOffline = async () => {
+      await enqueueOfflineMutation({
+        dedupeKey: `profile_avatar:${activeInst}:${firebaseUser.uid}:${firebaseUser.uid}`,
+        kind: 'profile_avatar',
+        institutionId: activeInst,
+        userUid: firebaseUser.uid,
+        collectionName: 'users',
+        docId: firebaseUser.uid,
+        operation: 'update',
+        updatePayload: { avatarUrl: cleanUrl },
+        updateTimestampFields: ['updatedAt'],
+        optimisticRecord: { uid: firebaseUser.uid, avatarUrl: cleanUrl },
+        label: 'Pembaruan Foto Profil',
+      });
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await queueAvatarOffline();
+    } else {
+      try {
+        await updateDoc(tenantDoc(db, activeInst, 'users', firebaseUser.uid), {
+          avatarUrl: cleanUrl,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isLikelyOfflineError(err)) {
+          await queueAvatarOffline();
+        } else {
+          throw err;
+        }
+      }
+    }
     setProfile((prev) =>
       prev
         ? {
@@ -557,7 +932,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
+  const updateOwnBasicIdentity = async (params: { name: string; email?: string }) => {
+    if (!firebaseUser || !profile) {
+      throw new Error('Sesi pengguna tidak ditemukan. Silakan masuk ulang.');
+    }
+    const cleanName = params.name.trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      throw new Error('Nama lengkap minimal 2 karakter.');
+    }
+    const cleanEmail = (params.email || '').trim().slice(0, 160);
+    const activeInst = profile.institutionId || institutionId;
+    await updateDoc(tenantDoc(db, activeInst, 'users', firebaseUser.uid), {
+      name: cleanName,
+      email: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            name: cleanName,
+            email: cleanEmail || undefined,
+            updatedAt: new Date().toISOString(),
+          }
+        : prev
+    );
+  };
+
   const logout = async () => {
+    playLogout();
+    await Promise.all([clearSwSyncContext(), clearSwTaskNotifState()]);
     if (firebaseUser) {
       await signOut(auth).catch(() => {});
     }
@@ -567,22 +971,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const isBootstrappedAdmin = profile?.role === 'admin' && profile?.status === 'Aktif';
   const effectiveRole: UserRole = profile?.role || 'murid';
+  const setupCompleted = setupStatusByInstitution[institutionId];
+  const institutionConfig = INSTITUTION_CONFIGS[institutionId];
 
   return (
     <AuthContext.Provider
       value={{
         firebaseUser,
         profile,
+        institutionId,
+        institutionConfig,
+        setInstitutionId,
         effectiveRole,
         authMode,
         loading,
         setupCompleted,
+        setupStatusByInstitution,
         checkingSetup,
         isBootstrappedAdmin,
         cooldownSeconds,
         loginWithUsername,
         setupFirstAdmin,
         updateOwnProfileAvatar,
+        updateOwnBasicIdentity,
         logout,
       }}
     >

@@ -2,13 +2,16 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   DownloadCloud,
   FileEdit,
   Keyboard,
   Loader2,
+  Printer,
   Radar,
   Save,
   SlidersHorizontal,
+  Sparkles,
   Wand2,
   X,
 } from 'lucide-react';
@@ -30,6 +33,9 @@ import {
 import { postAiJson } from '../../utils/aiFetch';
 import { getTeacherSubjectsForClassOrPaket } from '../../data/kurikulumMerdeka';
 import { sortClassesByJenjang } from '../../utils/excelUtils';
+import { generateClassGradeLedgerPdf } from '../../utils/academicPdfUtils';
+import { extractCityFromAddress } from '../../utils/pdfKopSuratUtils';
+import { PenilaianPrintJob } from './PenilaianExportModal';
 
 interface DraftGradeRow {
   studentId: string;
@@ -53,6 +59,7 @@ interface GradeSpreadsheetPanelProps {
   onChangeSemester: (sem: 'Ganjil' | 'Genap') => void;
   onInspectStudentRadar: (studentId: string) => void;
   onOpenStudentRapor: (studentId: string) => void;
+  onPrintLedgerA4?: (job: PenilaianPrintJob) => void;
 }
 
 const SCORE_COLUMNS: Array<keyof GradeWeights> = ['tugas', 'uh', 'asts', 'asat', 'praktik', 'sikap'];
@@ -64,6 +71,7 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
   onChangeSemester,
   onInspectStudentRadar,
   onOpenStudentRapor,
+  onPrintLedgerA4,
 }) => {
   const { profile, effectiveRole } = useAuth();
   const {
@@ -165,6 +173,17 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
   const [weights, setWeights] = useState<GradeWeights>(DEFAULT_GRADE_WEIGHTS);
   const [showWeightsPanel, setShowWeightsPanel] = useState(false);
   const [savingWeights, setSavingWeights] = useState(false);
+  const [analyzingAi, setAnalyzingAi] = useState(false);
+  const [aiClassAnalysis, setAiClassAnalysis] = useState<{
+    classSummary: string;
+    teachingRecommendations: string[];
+    studentNotes: Array<{
+      studentId: string;
+      homeroomNote: string;
+      remedialSuggestion: string;
+      category: 'Pengayaan' | 'Tuntas' | 'Perlu Remedial';
+    }>;
+  } | null>(null);
 
   useEffect(() => {
     if (storedWeightConfig) {
@@ -181,12 +200,17 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
     }
   }, [storedWeightConfig]);
 
+  useEffect(() => {
+    setAiClassAnalysis(null);
+  }, [activeClass?.id, activeSubject?.id, semester]);
+
   const totalWeightPct = computeTotalWeight(weights);
 
   // Baris draft spreadsheet
   const [rows, setRows] = useState<DraftGradeRow[]>([]);
   const [isDirty, setIsDirty] = useState(false);
   const [savingGrades, setSavingGrades] = useState(false);
+  const [exportingLedgerPdf, setExportingLedgerPdf] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [generatingStudentId, setGeneratingStudentId] = useState<string | null>(null);
   const [editingRow, setEditingRow] = useState<DraftGradeRow | null>(null);
@@ -537,6 +561,95 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
     }
   };
 
+  const handleRunAiClassAnalysis = async () => {
+    if (!activeClass || !activeSubject || computedRows.length === 0) return;
+    setAnalyzingAi(true);
+    try {
+      const result = await postAiJson<{
+        classSummary?: string;
+        teachingRecommendations?: string[];
+        studentNotes?: Array<{
+          studentId: string;
+          homeroomNote: string;
+          remedialSuggestion: string;
+          category: 'Pengayaan' | 'Tuntas' | 'Perlu Remedial';
+        }>;
+        message?: string;
+      }>(
+        '/api/penilaian/analisis-ai',
+        {
+          schoolName: schoolSettings.schoolName,
+          paket: activeClass.paket,
+          kelas: activeClass.name,
+          mapel: activeSubject.name,
+          kkm,
+          semester,
+          academicYear: schoolSettings.academicYear,
+          students: computedRows.map((t) => ({
+            studentId: t.studentId,
+            studentName: t.studentName,
+            tugas: t.tugas,
+            uh: t.uh,
+            asts: t.asts,
+            asat: t.asat,
+            praktik: t.praktik,
+            sikap: t.sikap,
+            finalScore: t.finalScore,
+            isPassed: t.isPassed,
+          })),
+        },
+        { timeoutMs: 95_000, retries: 1 }
+      );
+
+      if (!result.ok || !result.data) {
+        throw new Error(
+          result.errorMessage || 'Gagal menyusun analisis penilaian kelas dengan AI.'
+        );
+      }
+
+      setAiClassAnalysis({
+        classSummary: result.data.classSummary || '',
+        teachingRecommendations: Array.isArray(result.data.teachingRecommendations)
+          ? result.data.teachingRecommendations
+          : [],
+        studentNotes: Array.isArray(result.data.studentNotes) ? result.data.studentNotes : [],
+      });
+      showToast(
+        'Analisis Penilaian AI siap',
+        'success',
+        'Ringkasan kelas, rekomendasi tindak lanjut, dan catatan wali kelas AI berhasil disusun.'
+      );
+    } catch (err) {
+      showToast(
+        'Gagal menjalankan Analisis AI',
+        'error',
+        err instanceof Error ? err.message : 'Layanan AI sedang tidak tersedia.'
+      );
+    } finally {
+      setAnalyzingAi(false);
+    }
+  };
+
+  const handleApplyAiHomeroomNotes = () => {
+    if (!aiClassAnalysis || aiClassAnalysis.studentNotes.length === 0) return;
+    const noteMap = new Map(
+      aiClassAnalysis.studentNotes.map((n) => [n.studentId, n.homeroomNote.trim()])
+    );
+    setRows((prev) =>
+      prev.map((row) =>
+        noteMap.has(row.studentId)
+          ? { ...row, homeroomNote: noteMap.get(row.studentId) || row.homeroomNote }
+          : row
+      )
+    );
+    setIsDirty(true);
+    showToast(
+      'Catatan Wali Kelas AI diterapkan',
+      'success',
+      'Seluruh catatan wali kelas masuk ke tabel. Klik "Simpan Semua Nilai" untuk menyimpan ke Rapor.'
+    );
+  };
+
   const handleSaveAllGrades = async () => {
     if (!activeClass || !activeSubject || computedRows.length === 0) return;
 
@@ -598,6 +711,83 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
     } finally {
       setSavingGrades(false);
     }
+  };
+
+  const buildCurrentLedgerPayload = () => {
+    if (!activeClass || !activeSubject) return null;
+    const matchingAssignment = assignments.find(
+      (a) => a.classId === activeClass.id && a.subjectId === activeSubject.id
+    );
+    const matchedTeacher =
+      currentTeacher ||
+      teachers.find(
+        (t) =>
+          t.id === matchingAssignment?.teacherId ||
+          t.fullName === matchingAssignment?.teacherName
+      ) ||
+      teachers[0] ||
+      null;
+    const teacherName =
+      matchedTeacher?.fullName ||
+      matchingAssignment?.teacherName ||
+      profile?.name ||
+      'Guru / Tutor Pengampu';
+    const weightsLabel = `Tugas ${weights.tugas}% · UH ${weights.uh}% · ASTS ${weights.asts}% · ASAT ${weights.asat}% · Praktik ${weights.praktik}% · Sikap ${weights.sikap}%`;
+
+    return {
+      className: activeClass.name,
+      paket: activeClass.paket,
+      subjectName: activeSubject.name,
+      kkm,
+      semester,
+      teacherName,
+      teacherNip: matchedTeacher?.nip || '',
+      city: extractCityFromAddress(schoolSettings.address),
+      weightsLabel,
+      rows: computedRows.map((r) => ({
+        nis: r.studentNis,
+        studentName: r.studentName,
+        tugas: r.tugas,
+        uh: r.uh,
+        asts: r.asts,
+        asat: r.asat,
+        praktik: r.praktik,
+        sikap: r.sikap,
+        finalScore: r.finalScore,
+        predicate: r.predicate,
+        isPassed: r.isPassed,
+      })),
+    };
+  };
+
+  const handleExportLedgerPdf = async () => {
+    const payload = buildCurrentLedgerPayload();
+    if (!payload || payload.rows.length === 0) return;
+    setExportingLedgerPdf(true);
+    try {
+      const fileName = await generateClassGradeLedgerPdf({
+        schoolSettings,
+        ...payload,
+      });
+      showToast('Leger Nilai A4 (PDF) berhasil diunduh', 'success', fileName);
+    } catch (err) {
+      showToast(
+        'Gagal mengekspor PDF Leger Nilai',
+        'error',
+        err instanceof Error ? err.message : 'Silakan coba kembali.'
+      );
+    } finally {
+      setExportingLedgerPdf(false);
+    }
+  };
+
+  const handlePrintLedgerA4 = () => {
+    const payload = buildCurrentLedgerPayload();
+    if (!payload || payload.rows.length === 0 || !onPrintLedgerA4) return;
+    onPrintLedgerA4({
+      kind: 'ledger',
+      ...payload,
+    });
   };
 
   return (
@@ -689,6 +879,32 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onPrintLedgerA4 && (
+              <button
+                type="button"
+                onClick={handlePrintLedgerA4}
+                disabled={rows.length === 0}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Printer className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                <span>Cetak Leger A4</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleExportLedgerPdf()}
+              disabled={exportingLedgerPdf || rows.length === 0}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {exportingLedgerPdf ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              )}
+              <span>{exportingLedgerPdf ? 'Menyusun PDF...' : 'PDF Leger A4'}</span>
+            </button>
+
             <button
               type="button"
               onClick={handlePullFromTasksAndExams}
@@ -715,6 +931,20 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
 
             <button
               type="button"
+              onClick={() => void handleRunAiClassAnalysis()}
+              disabled={analyzingAi || rows.length === 0}
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-50 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              {analyzingAi ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Sparkles className="w-4 h-4 shrink-0" />
+              )}
+              <span>{analyzingAi ? 'Menganalisis AI...' : 'Analisis & Catatan AI'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleSaveAllGrades}
               disabled={savingGrades || rows.length === 0}
               className="min-h-[44px] px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-xs sm:text-sm font-bold shadow-sm hover:brightness-105 disabled:opacity-50 inline-flex items-center gap-2 whitespace-nowrap transition-all"
@@ -729,6 +959,97 @@ export const GradeSpreadsheetPanel: React.FC<GradeSpreadsheetPanelProps> = ({
           </div>
         </div>
       </section>
+
+      {/* AI Class Analysis & Homeroom Notes Panel */}
+      {aiClassAnalysis && (
+        <section className="rounded-2xl border border-emerald-600/25 dark:border-emerald-500/30 bg-gradient-to-br from-emerald-50/75 via-white to-amber-50/60 dark:from-emerald-950/35 dark:via-slate-900 dark:to-amber-950/20 p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="font-display font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>Analisis Penilaian &amp; Rekomendasi AI ({activeSubject?.name})</span>
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed max-w-3xl">
+                {aiClassAnalysis.classSummary}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {aiClassAnalysis.studentNotes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleApplyAiHomeroomNotes}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Terapkan Catatan Wali Kelas AI</span>
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Tutup panel analisis AI"
+                onClick={() => setAiClassAnalysis(null)}
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800 inline-flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {aiClassAnalysis.teachingRecommendations.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {aiClassAnalysis.teachingRecommendations.map((rec, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/80 p-3 text-xs text-slate-700 dark:text-slate-200 leading-relaxed"
+                >
+                  <span className="font-extrabold text-emerald-700 dark:text-emerald-400 mr-1.5">
+                    #{idx + 1}
+                  </span>
+                  {rec}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {aiClassAnalysis.studentNotes.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
+              {aiClassAnalysis.studentNotes.map((sn) => {
+                const studentRow = computedRows.find((r) => r.studentId === sn.studentId);
+                return (
+                  <div
+                    key={sn.studentId}
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 p-3 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {studentRow?.studentName || sn.studentId}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                          sn.category === 'Perlu Remedial'
+                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                            : sn.category === 'Pengayaan'
+                              ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        }`}
+                      >
+                        {sn.category}
+                      </span>
+                    </div>
+                    <p className="text-slate-600 dark:text-slate-300">
+                      <strong className="text-emerald-800 dark:text-emerald-300">Catatan:</strong>{' '}
+                      {sn.homeroomNote}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <strong>Tindak Lanjut:</strong> {sn.remedialSuggestion}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Weight Sliders Panel */}
       {showWeightsPanel && (

@@ -1,12 +1,12 @@
 {
-  "projectId": "neural-crossbar-dfx4d",
-  "appId": "1:471619659333:web:ed12e3f794ec2304a6a52c",
-  "apiKey": "AIzaSyCkOA1oKU7k9WdA3TTrEw_uzMR6UROzF_g",
-  "authDomain": "neural-crossbar-dfx4d.firebaseapp.com",
+  "projectId": "gen-lang-client-0675411713",
+  "appId": "1:398968871225:web:e93d3f384a13774f9170e8",
+  "apiKey": "AIzaSyDwR4IEGr4xXioPl5-BxUa2SrgZzKWwn0g",
+  "authDomain": "gen-lang-client-0675411713.firebaseapp.com",
   "firestoreDatabaseId": "ai-studio-95b3adae-91c4-417b-af1a-0990ea519962",
-  "storageBucket": "neural-crossbar-dfx4d.firebasestorage.app",
-  "messagingSenderId": "471619659333",
+  "storageBucket": "gen-lang-client-0675411713.firebasestorage.app",
+  "messagingSenderId": "398968871225",
   "measurementId": "",
-  "oAuthClientId": "471619659333-s93gumi8uuuc58uvdv19cc2mmo244vg0.apps.googleusercontent.com",
+  "oAuthClientId": "398968871225-35gb25cqshep2erfbtfe78rd4boh7i8a.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

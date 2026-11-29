@@ -1,10 +1,30 @@
 import { jsPDF } from 'jspdf';
 import { resolveSchoolLogo } from '../assets/branding';
-import { SchoolSettings } from '../types/siakad';
+import { InstitutionId } from '../lib/institution';
+import { KopLineStyle, SchoolSettings } from '../types/siakad';
 
 export const PKBM_FOUNDATION_NAME = 'YAYASAN PENDIDIKAN MASYARAKAT ANNUR KARISMA';
+export const PKBM_ANNAILA_FOUNDATION_NAME = 'YAYASAN PENDIDIKAN MASYARAKAT AN-NAILA';
 export const PKBM_PROGRAM_SUBTITLE =
   'PROGRAM PENDIDIKAN KESETARAAN PAKET A (SD), PAKET B (SMP), DAN PAKET C (SMA)';
+
+export function inferInstitutionIdFromSchool(
+  schoolSettings?: Pick<SchoolSettings, 'schoolName'>
+): InstitutionId {
+  const name = (schoolSettings?.schoolName || '').toLowerCase();
+  if (name.includes('an-naila') || name.includes('annaila') || name.includes('an naila')) {
+    return 'an_naila';
+  }
+  return 'annur_karisma';
+}
+
+export function resolveFoundationName(
+  schoolSettings?: Pick<SchoolSettings, 'schoolName'>
+): string {
+  return inferInstitutionIdFromSchool(schoolSettings) === 'an_naila'
+    ? PKBM_ANNAILA_FOUNDATION_NAME
+    : PKBM_FOUNDATION_NAME;
+}
 
 export interface PdfLoadedImage {
   dataUrl: string;
@@ -64,7 +84,8 @@ export async function loadImageForPdf(url?: string, maxDim = 960): Promise<PdfLo
 export async function loadPkbmPdfAssets(
   schoolSettings: SchoolSettings
 ): Promise<PdfKopSuratAssets> {
-  const resolvedLogoUrl = resolveSchoolLogo(schoolSettings.logoUrl);
+  const institutionId = inferInstitutionIdFromSchool(schoolSettings);
+  const resolvedLogoUrl = resolveSchoolLogo(schoolSettings.logoUrl, institutionId);
   const [letterheadImg, logoImg, headmasterSigImg, teacherSigImg, stampImg] = await Promise.all([
     schoolSettings.letterheadUrl
       ? loadImageForPdf(schoolSettings.letterheadUrl, 1200)
@@ -105,13 +126,63 @@ export function extractCityFromAddress(address?: string): string {
 export interface DrawPkbmKopSuratOptions {
   marginX?: number;
   topY?: number;
+  kopLineStyle?: KopLineStyle;
+}
+
+function drawKopDividerLines(
+  doc: jsPDF,
+  marginX: number,
+  pageWidth: number,
+  lineY: number,
+  style: KopLineStyle = 'classic_double'
+): number {
+  if (style === 'none') {
+    return lineY + 3.5;
+  }
+
+  const rightX = pageWidth - marginX;
+  if (style === 'modern_accent') {
+    doc.setDrawColor(6, 95, 70);
+    doc.setLineWidth(1.0);
+    doc.line(marginX, lineY, rightX, lineY);
+    doc.setDrawColor(180, 83, 9);
+    doc.setLineWidth(0.45);
+    doc.line(marginX, lineY + 1.4, rightX, lineY + 1.4);
+    doc.setDrawColor(0, 0, 0);
+    return lineY + 7;
+  }
+
+  if (style === 'single_bold') {
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(1.0);
+    doc.line(marginX, lineY, rightX, lineY);
+    return lineY + 6.5;
+  }
+
+  if (style === 'double_slim') {
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(0.42);
+    doc.line(marginX, lineY, rightX, lineY);
+    doc.line(marginX, lineY + 1.3, rightX, lineY + 1.3);
+    return lineY + 6.5;
+  }
+
+  // Default baru ('classic_double'): Garis Kop Resmi 3-Lapis (tipis - tebal - tipis)
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.28);
+  doc.line(marginX, lineY, rightX, lineY);
+  doc.setLineWidth(0.95);
+  doc.line(marginX, lineY + 1.05, rightX, lineY + 1.05);
+  doc.setLineWidth(0.28);
+  doc.line(marginX, lineY + 2.1, rightX, lineY + 2.1);
+  return lineY + 7.2;
 }
 
 /**
  * Komponen Header Kop Surat Resmi PKBM yang konsisten untuk seluruh cetak/ekspor PDF jsPDF.
  * - Mendukung gambar Kop Surat kustom (`schoolSettings.letterheadUrl`) jika diunggah di Pengaturan Sekolah.
  * - Secara bawaan menampilkan Logo PKBM, Nama Yayasan, Nama Satuan Pendidikan, Program Kesetaraan,
- *   Alamat, NPSN, Kontak, serta garis ganda resmi standar Tata Naskah Dinas (Times New Roman).
+ *   Alamat, NPSN, Kontak, serta garis kop resmi standar Tata Naskah Dinas (Times New Roman).
  * @returns Posisi Y berikutnya (mm) untuk mulai menulis judul/isi dokumen.
  */
 export function drawPkbmKopSuratHeader(
@@ -123,7 +194,9 @@ export function drawPkbmKopSuratHeader(
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginX = options.marginX ?? 16;
   const topY = options.topY ?? 12;
+  const kopLineStyle = options.kopLineStyle ?? 'classic_double';
   const contentWidth = pageWidth - marginX * 2;
+  const foundationName = resolveFoundationName(schoolSettings);
 
   // 1. Jika pengelola mengunggah gambar Kop Surat penuh, gunakan secara proporsional
   if (assets.letterheadImg) {
@@ -132,18 +205,13 @@ export function drawPkbmKopSuratHeader(
     try {
       doc.addImage(assets.letterheadImg.dataUrl, 'PNG', marginX, topY, contentWidth, drawH);
       const lineY = topY + drawH + 2;
-      doc.setDrawColor(0, 0, 0);
-      doc.setLineWidth(0.8);
-      doc.line(marginX, lineY, pageWidth - marginX, lineY);
-      doc.setLineWidth(0.25);
-      doc.line(marginX, lineY + 1.2, pageWidth - marginX, lineY + 1.2);
-      return lineY + 6.5;
+      return drawKopDividerLines(doc, marginX, pageWidth, lineY, kopLineStyle);
     } catch {
       // Fallback ke Kop Surat standar PKBM jika gambar gagal dirender
     }
   }
 
-  // 2. Kop Surat Resmi Standar PKBM (Times New Roman, Logo + Identitas Resmi + Garis Ganda)
+  // 2. Kop Surat Resmi Standar PKBM (Times New Roman, Logo + Identitas Resmi + Garis Kop)
   const hasLogo = Boolean(assets.logoImg);
   const logoSize = 21;
   const textCenterX = hasLogo ? pageWidth / 2 + 7.5 : pageWidth / 2;
@@ -160,7 +228,7 @@ export function drawPkbmKopSuratHeader(
   doc.setFont('times', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(0, 0, 0);
-  doc.text(PKBM_FOUNDATION_NAME, textCenterX, topY + 4, { align: 'center' });
+  doc.text(foundationName, textCenterX, topY + 4, { align: 'center' });
 
   doc.setFontSize(15);
   doc.text((schoolSettings.schoolName || 'PKBM ANNUR KARISMA').toUpperCase(), textCenterX, topY + 10, {
@@ -200,13 +268,7 @@ export function drawPkbmKopSuratHeader(
   }
 
   const lineY = Math.max(cursorY + 0.5, topY + logoSize + 2.5);
-  doc.setDrawColor(0, 0, 0);
-  doc.setLineWidth(0.8);
-  doc.line(marginX, lineY, pageWidth - marginX, lineY);
-  doc.setLineWidth(0.25);
-  doc.line(marginX, lineY + 1.2, pageWidth - marginX, lineY + 1.2);
-
-  return lineY + 6.5;
+  return drawKopDividerLines(doc, marginX, pageWidth, lineY, kopLineStyle);
 }
 
 /**
@@ -266,6 +328,21 @@ export function drawPkbmDocumentTitle(
   return cursorY + 6;
 }
 
+function fitSignatureBox(
+  img: PdfLoadedImage,
+  maxW: number,
+  maxH: number
+): { w: number; h: number } {
+  const ratio = img.width / Math.max(1, img.height);
+  let w = maxH * ratio;
+  let h = maxH;
+  if (w > maxW) {
+    w = maxW;
+    h = w / Math.max(0.2, ratio);
+  }
+  return { w, h };
+}
+
 export function drawOfficialSignatureBlock(
   doc: jsPDF,
   schoolSettings: SchoolSettings,
@@ -277,17 +354,27 @@ export function drawOfficialSignatureBlock(
     teacherLabel?: string;
     teacherName?: string;
     teacherNip?: string;
+    headmasterTitle?: string;
+    headmasterName?: string;
+    headmasterNip?: string;
     city?: string;
     dateLabel?: string;
+    signatureScale?: number;
   }
 ): void {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = options.marginX ?? 16;
   const contentWidth = pageWidth - marginX * 2;
+  const scale = Math.min(1.6, Math.max(0.85, options.signatureScale ?? 1.25));
+
+  const sigAreaH = Math.round(18.5 * scale * 10) / 10; // default 1.25 => ~23.1mm (dibesarkan proporsional)
+  const sigMaxW = Math.round(44 * scale * 10) / 10; // default 1.25 => 55mm
+  const stampSize = Math.round(21.5 * scale * 10) / 10; // default 1.25 => ~26.9mm
+  const blockTotalH = 14 + sigAreaH + 12;
 
   let sigY = options.startY;
-  if (sigY + 46 > pageHeight - 16) {
+  if (sigY + blockTotalH > pageHeight - 16) {
     doc.addPage();
     sigY = 22;
   }
@@ -302,7 +389,8 @@ export function drawOfficialSignatureBlock(
     }).format(new Date());
 
   const leftX = marginX + 6;
-  const rightX = marginX + contentWidth * 0.56;
+  const rightX = marginX + contentWidth * 0.54;
+  const nameBaselineY = sigY + 7.5 + sigAreaH + 2.5;
 
   doc.setFont('times', 'normal');
   doc.setFontSize(11);
@@ -315,69 +403,98 @@ export function drawOfficialSignatureBlock(
 
     if (assets.teacherSigImg) {
       try {
-        doc.addImage(assets.teacherSigImg.dataUrl, 'PNG', leftX, sigY + 6.5, 34, 15);
+        const fitted = fitSignatureBox(assets.teacherSigImg, sigMaxW, sigAreaH);
+        const offsetY = Math.max(0, (sigAreaH - fitted.h) / 2);
+        doc.addImage(
+          assets.teacherSigImg.dataUrl,
+          'PNG',
+          leftX,
+          sigY + 6.5 + offsetY,
+          fitted.w,
+          fitted.h
+        );
       } catch {
         // Abaikan jika gagal tempel
       }
     }
 
     const tName = options.teacherName || 'Tutor PKBM';
-    const tNameY = sigY + 26;
     doc.setFont('times', 'bold');
-    doc.text(tName, leftX, tNameY);
+    doc.text(tName, leftX, nameBaselineY);
     const tNameW = doc.getTextWidth(tName);
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.3);
-    doc.line(leftX, tNameY + 0.9, leftX + tNameW, tNameY + 0.9);
+    doc.line(leftX, nameBaselineY + 0.9, leftX + tNameW, nameBaselineY + 0.9);
 
     if (options.teacherNip && options.teacherNip !== '—') {
       doc.setFont('times', 'normal');
       doc.setFontSize(10);
-      doc.text(`NIP. ${options.teacherNip}`, leftX, tNameY + 4.8);
+      doc.text(`NIP. ${options.teacherNip}`, leftX, nameBaselineY + 4.8);
     }
   } else {
     doc.setFont('times', 'normal');
     doc.setFontSize(10);
-    doc.text(`Tahun Ajaran ${schoolSettings.academicYear}`, leftX, sigY + 22);
-    doc.text(`Semester ${schoolSettings.semester}`, leftX, sigY + 27);
+    doc.text(`Tahun Ajaran ${schoolSettings.academicYear}`, leftX, nameBaselineY - 4);
+    doc.text(`Semester ${schoolSettings.semester}`, leftX, nameBaselineY + 1);
   }
 
   // Kolom Kanan: Kepala PKBM
+  const hmTitle =
+    options.headmasterTitle?.trim() || `Kepala ${schoolSettings.schoolName || 'PKBM ANNUR KARISMA'}`;
+  const hmName = options.headmasterName?.trim() || schoolSettings.headmasterName || 'Kepala PKBM';
+  const hmNip =
+    options.headmasterNip !== undefined ? options.headmasterNip : schoolSettings.headmasterNip || '';
+
   doc.setFont('times', 'normal');
   doc.setFontSize(11);
   doc.text(`${cityLabel}, ${dateLongId}`, rightX, sigY);
   doc.setFont('times', 'bold');
-  doc.text(`Kepala ${schoolSettings.schoolName || 'PKBM ANNUR KARISMA'}`, rightX, sigY + 5);
+  doc.text(hmTitle, rightX, sigY + 5);
 
   if (assets.stampImg) {
     try {
-      doc.addImage(assets.stampImg.dataUrl, 'PNG', rightX - 9, sigY + 6, 20, 20);
+      const stampOffsetY = Math.max(0, (sigAreaH - stampSize) / 2);
+      doc.addImage(
+        assets.stampImg.dataUrl,
+        'PNG',
+        rightX - 10,
+        sigY + 6 + stampOffsetY,
+        stampSize,
+        stampSize
+      );
     } catch {
       // Abaikan jika gagal tempel
     }
   }
   if (assets.headmasterSigImg) {
     try {
-      doc.addImage(assets.headmasterSigImg.dataUrl, 'PNG', rightX + 2, sigY + 6.5, 36, 15);
+      const fitted = fitSignatureBox(assets.headmasterSigImg, sigMaxW, sigAreaH);
+      const offsetY = Math.max(0, (sigAreaH - fitted.h) / 2);
+      doc.addImage(
+        assets.headmasterSigImg.dataUrl,
+        'PNG',
+        rightX + 1,
+        sigY + 6.5 + offsetY,
+        fitted.w,
+        fitted.h
+      );
     } catch {
       // Abaikan jika gagal tempel
     }
   }
 
-  const hmName = schoolSettings.headmasterName || 'Kepala PKBM';
-  const hmNameY = sigY + 26;
   doc.setFont('times', 'bold');
   doc.setFontSize(11);
-  doc.text(hmName, rightX, hmNameY);
+  doc.text(hmName, rightX, nameBaselineY);
   const hmNameW = doc.getTextWidth(hmName);
   doc.setDrawColor(0, 0, 0);
   doc.setLineWidth(0.3);
-  doc.line(rightX, hmNameY + 0.9, rightX + hmNameW, hmNameY + 0.9);
+  doc.line(rightX, nameBaselineY + 0.9, rightX + hmNameW, nameBaselineY + 0.9);
 
-  if (schoolSettings.headmasterNip) {
+  if (hmNip && hmNip !== '—') {
     doc.setFont('times', 'normal');
     doc.setFontSize(10);
-    doc.text(`NIP. ${schoolSettings.headmasterNip}`, rightX, hmNameY + 4.8);
+    doc.text(`NIP. ${hmNip}`, rightX, nameBaselineY + 4.8);
   }
 }
 

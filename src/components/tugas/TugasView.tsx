@@ -11,6 +11,7 @@ import {
   Paperclip,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -61,6 +62,7 @@ export const TugasView: React.FC = () => {
   const [classFilter, setClassFilter] = useState<string>('Semua');
 
   const [showFormModal, setShowFormModal] = useState(false);
+  const [openAiByDefault, setOpenAiByDefault] = useState(false);
   const [editingTask, setEditingTask] = useState<TeacherTask | null>(null);
   const [gradingTaskId, setGradingTaskId] = useState<string | null>(null);
   const [deleteTaskId, setDeleteTaskId] = useState<string | null>(null);
@@ -262,17 +264,33 @@ export const TugasView: React.FC = () => {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              setEditingTask(null);
-              setShowFormModal(true);
-            }}
-            className="min-h-[44px] px-5 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-sm font-bold shadow-sm hover:brightness-105 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Buat Tugas Baru</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTask(null);
+                setOpenAiByDefault(true);
+                setShowFormModal(true);
+              }}
+              className="min-h-[44px] px-4 rounded-xl bg-gradient-to-r from-emerald-700 via-emerald-600 to-amber-600 text-white text-sm font-bold shadow-sm hover:brightness-105 active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>Buat Soal Tugas AI</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTask(null);
+                setOpenAiByDefault(false);
+                setShowFormModal(true);
+              }}
+              className="min-h-[44px] px-4 rounded-xl border border-emerald-700/25 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-sm font-bold transition-colors inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Buat Manual</span>
+            </button>
+          </div>
         </div>
 
         {/* Summary Strip */}
@@ -559,6 +577,7 @@ export const TugasView: React.FC = () => {
         onlineClasses={onlineClasses}
         subjects={subjects}
         assignments={assignments}
+        initialOpenAiGenerator={openAiByDefault}
         onUploadFile={uploadTaskFile}
         onSave={async (payload, announce) => {
           const isEditing = Boolean(payload.id);
@@ -575,6 +594,7 @@ export const TugasView: React.FC = () => {
         onClose={() => {
           setShowFormModal(false);
           setEditingTask(null);
+          setOpenAiByDefault(false);
         }}
       />
 

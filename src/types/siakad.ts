@@ -12,17 +12,22 @@ export type PageRoute =
   | 'online-classes'
   | 'attendance'
   | 'tasks'
+  | 'monthly-report'
   | 'grades'
   | 'generator'
   | 'exam-generator'
   | 'online-exams'
+  | 'chat'
   | 'accounts'
   | 'school-settings'
-  | 'documents';
+  | 'documents'
+  | 'document-archive'
+  | 'tu-administration';
 
 export interface UserProfile {
   uid: string;
   docId?: string;
+  institutionId?: 'annur_karisma' | 'an_naila';
   username: string;
   internalEmail: string;
   email?: string;
@@ -35,6 +40,9 @@ export interface UserProfile {
   linkedEntityId?: string;
   classLabel?: string;
   avatarUrl?: string;
+  pendingActivation?: boolean;
+  activationToken?: string;
+  previousPendingUid?: string;
   lastLoginAt?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -255,12 +263,19 @@ export interface QuestionBankItem {
 
 export type ExamPaketVariant = 'A' | 'B' | 'C';
 
+export type ExamDistributionScope = 'rombel' | 'paket';
+
 export interface ExamPackage {
   id: string;
   title: string;
   examType: ExamType;
   paket: PaketType;
   kelas: string;
+  targetClassIds?: string[];
+  targetClassNames?: string[];
+  distributionScope?: ExamDistributionScope;
+  sentOnlineAt?: string;
+  scheduledNote?: string;
   mapel: string;
   materi: string;
   academicYear: string;
@@ -554,6 +569,157 @@ export interface ActivityGalleryPhoto {
   updatedBy?: string;
   updatedAt?: string;
 }
+
+export type KopLineStyle =
+  | 'classic_double'
+  | 'modern_accent'
+  | 'single_bold'
+  | 'double_slim'
+  | 'none';
+
+export type IssuedDocumentTemplateId =
+  | 'surat_aktif'
+  | 'daftar_rombel'
+  | 'surat_tugas'
+  | 'biodata_murid'
+  | 'lainnya';
+
+export interface IssuedDocument {
+  id: string;
+  templateId: IssuedDocumentTemplateId;
+  documentTitle: string;
+  documentNumber: string;
+  city: string;
+  dateLabel: string;
+  recipientName: string;
+  recipientMeta: string;
+  studentId: string;
+  classId: string;
+  teacherId: string;
+  includeStudentData: boolean;
+  kopLineStyle: KopLineStyle;
+  signatureScale: number;
+  openingText: string;
+  bodyText: string;
+  closingText: string;
+  teacherLabel: string;
+  teacherName: string;
+  teacherNip: string;
+  headmasterTitle: string;
+  headmasterName: string;
+  headmasterNip: string;
+  status: 'Terbit' | 'Draft';
+  issuedByName: string;
+  googleDocId?: string;
+  googleDocUrl?: string;
+  ownerUid: string;
+  accessUids: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DirectMessageTopic =
+  | 'Materi Pembelajaran'
+  | 'Ujian Berlangsung'
+  | 'Tugas'
+  | 'Umum';
+
+export interface DirectMessage {
+  id: string;
+  threadId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  recipientUid: string;
+  recipientName: string;
+  recipientRole: UserRole;
+  participantUids: string[];
+  studentId: string;
+  teacherId: string;
+  className: string;
+  paket: PaketType;
+  topic: DirectMessageTopic;
+  contextTitle: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MonthlyProgressCategory =
+  | 'Progres Akademik'
+  | 'Kehadiran & Disiplin'
+  | 'Pendampingan Khusus'
+  | 'Capaian Proyek';
+
+export interface MonthlyActivityProgressLog {
+  id: string;
+  monthKey: string;
+  studentId: string;
+  studentUid: string;
+  studentName: string;
+  studentNis: string;
+  paket: PaketType;
+  classId: string;
+  className: string;
+  subjectName: string;
+  category: MonthlyProgressCategory;
+  progressPercent: number;
+  summaryNote: string;
+  followUpPlan: string;
+  teacherId: string;
+  teacherName: string;
+  ownerUid: string;
+  accessUids: string[];
+  createdAt: string;
+  updatedAt: string;
+  /** Client-side indicator for IndexedDB offline sync state (never sent to Firestore). */
+  localSyncState?: 'synced' | 'pending';
+}
+
+export interface AdminTuTab {
+  id: string;
+  name: string;
+  description: string;
+  codePrefix: string;
+  orderIndex: number;
+  createdByName: string;
+  ownerUid: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TuArchiveCategoryType = 'surat_masuk' | 'surat_keluar' | 'arsip_lainnya' | 'custom';
+
+export type TuArchiveStatus = 'Tersimpan' | 'Perlu Tindak Lanjut' | 'Selesai';
+
+export interface TuArchiveDocument {
+  id: string;
+  tabId: string;
+  tabLabel: string;
+  archiveType: TuArchiveCategoryType;
+  documentNumber: string;
+  title: string;
+  documentDate: string;
+  receivedDate: string;
+  counterparty: string;
+  classification: string;
+  disposition: string;
+  notes: string;
+  fileName: string;
+  fileMimeType: string;
+  fileSizeBytes: number;
+  fileUrl: string;
+  externalLink: string;
+  status: TuArchiveStatus;
+  uploadedByName: string;
+  ownerUid: string;
+  accessUids: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+
 
 
 

@@ -25,6 +25,7 @@ import {
   createManagedAccount,
   generateRandomPassword,
 } from '../../services/accountService';
+import { getStoredInstitutionId, INSTITUTION_CONFIGS } from '../../lib/institution';
 import {
   PaketType,
   SessionIssuedCredential,
@@ -101,7 +102,6 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
   const [resultReport, setResultReport] = useState<{
     succeeded: Array<SessionIssuedCredential & { nis?: string }>;
     failed: Array<{ name: string; nis: string; username: string; reason: string }>;
-    pausedCount: number;
   } | null>(null);
 
   const studentsWithoutAccount = useMemo(() => {
@@ -227,17 +227,15 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
     setCreating(true);
     setProgress({ done: 0, total: selectedStudentsList.length });
 
-    const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-    const isTooManyRequestsError = (err: unknown): boolean => {
-      const code = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : String(err || '');
-      return code.includes('too-many-requests') || msg.toLowerCase().includes('too-many-requests');
-    };
-
     const succeeded: Array<SessionIssuedCredential & { nis?: string }> = [];
     const failed: Array<{ name: string; nis: string; username: string; reason: string }> = [];
-    const rollingUsers: UserProfile[] = [...accounts];
-    let pausedCount = 0;
+    const usedUsernames = new Set(accounts.map((u) => u.username.toLowerCase()));
+    const validQueue: Array<{
+      stu: Student;
+      cleanUsername: string;
+      pwd: string;
+      studentClassLabel: string;
+    }> = [];
 
     for (let i = 0; i < selectedStudentsList.length; i++) {
       const stu = selectedStudentsList[i];
@@ -257,18 +255,16 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
           username: rawUsername || '-',
           reason: 'Username harus 3–40 karakter (huruf kecil, angka, . _ - tanpa spasi).',
         });
-        setProgress({ done: i + 1, total: selectedStudentsList.length });
         continue;
       }
 
-      if (rollingUsers.some((u) => u.username.toLowerCase() === cleanUsername)) {
+      if (usedUsernames.has(cleanUsername)) {
         failed.push({
           name: stu.fullName,
           nis: stu.nis,
           username: cleanUsername,
           reason: `Username "${cleanUsername}" sudah dipakai akun lain.`,
         });
-        setProgress({ done: i + 1, total: selectedStudentsList.length });
         continue;
       }
 
@@ -279,89 +275,69 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
           username: cleanUsername,
           reason: 'Password minimal harus 6 karakter.',
         });
-        setProgress({ done: i + 1, total: selectedStudentsList.length });
         continue;
       }
 
-      // Beri jeda antar-request agar tidak memicu batas anti-spam Firebase Auth
-      if (i > 0) {
-        await sleep(i % 15 === 0 ? 1100 : 350);
-      }
+      usedUsernames.add(cleanUsername);
+      validQueue.push({ stu, cleanUsername, pwd, studentClassLabel });
+    }
 
-      let createdSuccess = false;
-      let hitRateLimitStop = false;
-      const retryDelays = [0, 6000, 12000];
+    const activeInstId = getStoredInstitutionId();
+    const rollingUsers: UserProfile[] = [...accounts];
+    let completedCount = failed.length;
+    setProgress({ done: completedCount, total: selectedStudentsList.length });
 
-      for (let attempt = 0; attempt < retryDelays.length; attempt++) {
-        if (attempt > 0) {
-          const waitSec = Math.round(retryDelays[attempt] / 1000);
-          setProgress({
-            done: i,
-            total: selectedStudentsList.length,
-            statusNote: `Jeda anti-spam Firebase Auth (${waitSec} dtk) sebelum mencoba ulang...`,
-          });
-          await sleep(retryDelays[attempt]);
-        }
-
-        try {
-          const cred = await createManagedAccount({
-            input: {
-              name: stu.fullName,
-              username: cleanUsername,
-              password: pwd,
+    // Jalankan pembuatan akun dalam batch paralel (6 sekaligus) — bebas batas anti-spam Firebase Auth!
+    const BATCH_SIZE = 6;
+    for (let start = 0; start < validQueue.length; start += BATCH_SIZE) {
+      const batch = validQueue.slice(start, start + BATCH_SIZE);
+      await Promise.all(
+        batch.map(async ({ stu, cleanUsername, pwd, studentClassLabel }) => {
+          try {
+            const cred = await createManagedAccount({
+              input: {
+                name: stu.fullName,
+                username: cleanUsername,
+                password: pwd,
+                role: 'murid',
+                linkedEntityId: stu.id,
+                nis: stu.nis,
+                classLabel: studentClassLabel,
+              },
+              adminUid,
+              existingUsers: rollingUsers,
+              institutionId: activeInstId,
+              instantProvision: true,
+            });
+            succeeded.push({ ...cred, nis: stu.nis });
+            rollingUsers.push({
+              uid: cred.uid,
+              username: cred.username,
+              internalEmail: `${cred.username}@${INSTITUTION_CONFIGS[activeInstId].emailDomain}`,
+              name: cred.name,
               role: 'murid',
+              status: 'Aktif',
               linkedEntityId: stu.id,
               nis: stu.nis,
               classLabel: studentClassLabel,
-            },
-            adminUid,
-            existingUsers: rollingUsers,
-          });
-          succeeded.push({ ...cred, nis: stu.nis });
-          rollingUsers.push({
-            uid: cred.uid,
-            username: cred.username,
-            internalEmail: `${cred.username}@annurkarisma.app`,
-            name: cred.name,
-            role: 'murid',
-            status: 'Aktif',
-            linkedEntityId: stu.id,
-            nis: stu.nis,
-            classLabel: studentClassLabel,
-          });
-          createdSuccess = true;
-          break;
-        } catch (err) {
-          if (isTooManyRequestsError(err)) {
-            if (attempt < retryDelays.length - 1) {
-              continue;
-            }
-            hitRateLimitStop = true;
-            break;
+              pendingActivation: true,
+            });
+          } catch (err) {
+            failed.push({
+              name: stu.fullName,
+              nis: stu.nis,
+              username: cleanUsername,
+              reason: err instanceof Error ? err.message : 'Gagal membuat akun murid.',
+            });
+          } finally {
+            completedCount++;
+            setProgress({
+              done: completedCount,
+              total: selectedStudentsList.length,
+            });
           }
-          failed.push({
-            name: stu.fullName,
-            nis: stu.nis,
-            username: cleanUsername,
-            reason: err instanceof Error ? err.message : 'Gagal membuat akun di Firebase Auth.',
-          });
-          break;
-        }
-      }
-
-      if (hitRateLimitStop) {
-        pausedCount = selectedStudentsList.length - i;
-        break;
-      }
-
-      setProgress({
-        done: i + 1,
-        total: selectedStudentsList.length,
-        statusNote: undefined,
-      });
-      if (!createdSuccess) {
-        continue;
-      }
+        })
+      );
     }
 
     if (succeeded.length > 0) {
@@ -369,15 +345,10 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
       onIssuedCredentials?.(succeeded);
     }
 
-    setResultReport({ succeeded, failed, pausedCount });
+    setResultReport({ succeeded, failed });
     setCreating(false);
 
-    if (pausedCount > 0) {
-      showToast(
-        `${succeeded.length} akun dibuat. ${pausedCount} murid dijeda karena batas sementara Firebase Auth — tunggu 2–5 menit lalu lanjutkan lagi.`,
-        'warning'
-      );
-    } else if (succeeded.length > 0 && failed.length === 0) {
+    if (succeeded.length > 0 && failed.length === 0) {
       showToast(`${succeeded.length} akun login murid berhasil dibuat serentak.`, 'success');
     } else if (succeeded.length > 0) {
       showToast(`${succeeded.length} akun murid berhasil dibuat, ${failed.length} gagal.`, 'warning');
@@ -530,20 +501,6 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
                     </div>
                   )}
                 </div>
-
-                {resultReport.pausedCount > 0 && (
-                  <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 space-y-1">
-                    <p className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                      <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-                      <span>
-                        Dijeda Sementara oleh Batas Keamanan Firebase Auth ({resultReport.pausedCount} murid tersisa)
-                      </span>
-                    </p>
-                    <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-                      <strong>{resultReport.succeeded.length}</strong> akun murid sudah tersimpan aman. Firebase Auth membatasi pembuatan akun berturut-turut sekitar ~80–100 akun per sesi demi mencegah spam. Silakan unduh Excel/cetak kartu batch ini terlebih dahulu, tunggu <strong>2–5 menit</strong>, lalu klik <strong>Buat Akun Murid Serentak</strong> lagi untuk otomatis melanjutkan <strong>{resultReport.pausedCount} murid</strong> yang belum punya akun.
-                    </p>
-                  </div>
-                )}
 
                 {resultReport.failed.length > 0 && (
                   <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 space-y-1.5">
@@ -724,18 +681,6 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
                     >
                       Pilih Semua ({filteredStudents.length})
                     </button>
-                    {filteredStudents.length > 80 && (
-                      <>
-                        <span className="text-slate-300">·</span>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedIds(filteredStudents.slice(0, 80).map((s) => s.id))}
-                          className="font-semibold text-amber-700 dark:text-amber-400 hover:underline"
-                        >
-                          Pilih 80 Pertama (Aman Batas Burst)
-                        </button>
-                      </>
-                    )}
                     <span className="text-slate-300">·</span>
                     <button
                       type="button"
@@ -861,18 +806,12 @@ export const BulkStudentAccountModal: React.FC<BulkStudentAccountModalProps> = (
               ) : resultReport ? (
                 <span>
                   Selesai: <strong>{resultReport.succeeded.length}</strong> berhasil
-                  {resultReport.pausedCount > 0 ? `, ${resultReport.pausedCount} dijeda` : ''}
                   {resultReport.failed.length > 0 ? `, ${resultReport.failed.length} gagal` : ''}.
                 </span>
               ) : (
                 <span>
                   Terpilih <strong>{selectedStudentsList.length}</strong> dari{' '}
                   <strong>{studentsWithoutAccount.length}</strong> murid yang belum memiliki akun login.
-                  {selectedStudentsList.length > 85 && (
-                    <span className="ml-1.5 text-amber-700 dark:text-amber-400">
-                      (Disarankan ≤80 murid per batch agar aman dari batas anti-spam Firebase.)
-                    </span>
-                  )}
                 </span>
               )}
             </div>

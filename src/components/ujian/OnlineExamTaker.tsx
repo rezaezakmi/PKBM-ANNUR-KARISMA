@@ -1,14 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookOpenCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
   Flag,
+  Headphones,
   Send,
   ShieldCheck,
+  Sparkles,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   ExamPackage,
@@ -20,11 +24,32 @@ import {
 } from '../../types/siakad';
 import {
   EXAM_TYPE_LABELS,
+  formatAnswerKeyText,
   gradeObjectiveQuestions,
   QUESTION_SHAPE_LABELS,
   resolveExamQuestionsForVariant,
   shuffleArray,
 } from '../../utils/examUtils';
+import {
+  buildSupportWhatsAppUrl,
+  SUPPORT_WHATSAPP_DISPLAY,
+} from '../../utils/supportWhatsApp';
+
+export interface PracticeExamResult {
+  id: string;
+  exam: ExamPackage;
+  variant: ExamPaketVariant;
+  answers: Record<string, StudentQuestionAnswer>;
+  correctCount: number;
+  wrongCount: number;
+  unansweredCount: number;
+  totalQuestions: number;
+  autoScore: number;
+  maxObjectiveScore: number;
+  finalScore: number;
+  completedAt: string;
+  elapsedSeconds: number;
+}
 
 interface OnlineExamTakerProps {
   exam: ExamPackage;
@@ -34,9 +59,13 @@ interface OnlineExamTakerProps {
   paket: PaketType;
   className: string;
   isPreviewMode?: boolean;
+  isPracticeMode?: boolean;
+  showAnswerReview?: boolean;
   onSubmitResult: (
     payload: Omit<ExamSubmission, 'id' | 'studentUid' | 'submittedAt' | 'updatedAt'>
   ) => Promise<void>;
+  onPracticeComplete?: (result: PracticeExamResult) => void;
+  onGenerateAnother?: () => void;
   onCancel: () => void;
 }
 
@@ -62,6 +91,45 @@ function isQuestionAnswered(q: ExamQuestion, ans?: StudentQuestionAnswer): boole
   }
 }
 
+export function evaluateQuestionStatus(
+  q: ExamQuestion,
+  ans?: StudentQuestionAnswer
+): 'correct' | 'wrong' | 'unanswered' | 'essay' {
+  if (q.type === 'URAIAN') return 'essay';
+  if (!isQuestionAnswered(q, ans)) return 'unanswered';
+  if (!ans) return 'unanswered';
+
+  if (q.type === 'PG') {
+    return typeof ans.selectedIndex === 'number' && ans.selectedIndex === q.correctOptionIndex
+      ? 'correct'
+      : 'wrong';
+  }
+  if (q.type === 'BENAR_SALAH') {
+    return ans.booleanValue === q.correctBoolean ? 'correct' : 'wrong';
+  }
+  if (q.type === 'PG_KOMPLEKS') {
+    const expected = [...(q.correctOptionIndices || [])].sort((a, b) => a - b);
+    const selected = [...(ans.selectedIndices || [])].sort((a, b) => a - b);
+    const exact =
+      expected.length === selected.length && expected.every((val, idx) => val === selected[idx]);
+    return exact ? 'correct' : 'wrong';
+  }
+  if (q.type === 'ISIAN') {
+    const userText = (ans.textValue || '').trim().toLowerCase();
+    const accepted = (q.shortAnswers || []).map((s) => s.trim().toLowerCase());
+    return accepted.some((a) => a === userText) ? 'correct' : 'wrong';
+  }
+  if (q.type === 'MENJODOHKAN') {
+    const pairs = q.matchingPairs || [];
+    const userMap = ans.matchingMap || {};
+    const allMatch =
+      pairs.length > 0 &&
+      pairs.every((p, idx) => (userMap[idx] || '').trim().toLowerCase() === p.right.trim().toLowerCase());
+    return allMatch ? 'correct' : 'wrong';
+  }
+  return 'wrong';
+}
+
 export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
   exam,
   variant,
@@ -70,7 +138,11 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
   paket,
   className,
   isPreviewMode = false,
+  isPracticeMode = false,
+  showAnswerReview = false,
   onSubmitResult,
+  onPracticeComplete,
+  onGenerateAnother,
   onCancel,
 }) => {
   const letters = ['A', 'B', 'C', 'D', 'E'];
@@ -91,22 +163,33 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
     return map;
   }, [orderedQuestions]);
 
+  const initialDurationSeconds = useMemo(
+    () => Math.max(60, exam.durationMinutes * 60),
+    [exam.durationMinutes]
+  );
+
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<string, StudentQuestionAnswer>>({});
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
-  const [secondsLeft, setSecondsLeft] = useState(() => Math.max(60, exam.durationMinutes * 60));
+  const [secondsLeft, setSecondsLeft] = useState(() => initialDurationSeconds);
   const [showConfirmSubmit, setShowConfirmSubmit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'wrong' | 'correct'>('all');
   const [submittedSummary, setSubmittedSummary] = useState<{
     autoScore: number;
     maxObjectiveScore: number;
     maxTotalScore: number;
     hasEssay: boolean;
     finalScoreWithoutEssay: number;
+    correctCount: number;
+    wrongCount: number;
+    unansweredCount: number;
   } | null>(null);
 
   const answersRef = useRef(answers);
   answersRef.current = answers;
+  const secondsLeftRef = useRef(secondsLeft);
+  secondsLeftRef.current = secondsLeft;
   const hasSubmittedRef = useRef(false);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -118,10 +201,39 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
     setSubmitError(null);
     setShowConfirmSubmit(false);
 
-    const result = gradeObjectiveQuestions(orderedQuestions, answersRef.current);
+    const currentAnswers = answersRef.current;
+    const result = gradeObjectiveQuestions(orderedQuestions, currentAnswers);
+
+    let correctCount = 0;
+    let wrongCount = 0;
+    let unansweredCount = 0;
+    orderedQuestions.forEach((q) => {
+      const status = evaluateQuestionStatus(q, currentAnswers[q.id]);
+      if (status === 'correct') correctCount += 1;
+      else if (status === 'wrong') wrongCount += 1;
+      else if (status === 'unanswered') unansweredCount += 1;
+    });
+
+    const elapsedSeconds = Math.max(1, initialDurationSeconds - secondsLeftRef.current);
 
     try {
-      if (!isPreviewMode) {
+      if (isPracticeMode) {
+        onPracticeComplete?.({
+          id: `uhpg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          exam,
+          variant,
+          answers: currentAnswers,
+          correctCount,
+          wrongCount,
+          unansweredCount,
+          totalQuestions: orderedQuestions.length,
+          autoScore: result.autoScore,
+          maxObjectiveScore: result.maxObjectiveScore,
+          finalScore: result.finalScoreWithoutEssay,
+          completedAt: new Date().toISOString(),
+          elapsedSeconds,
+        });
+      } else if (!isPreviewMode) {
         await onSubmitResult({
           examId: exam.id,
           examTitle: exam.title,
@@ -130,7 +242,7 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
           studentNis,
           paket,
           className,
-          answers: answersRef.current,
+          answers: currentAnswers,
           essayGrades: {},
           autoScore: result.autoScore,
           essayScore: 0,
@@ -140,7 +252,12 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
           accessUids: exam.accessUids || [],
         });
       }
-      setSubmittedSummary(result);
+      setSubmittedSummary({
+        ...result,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+      });
     } catch (err) {
       hasSubmittedRef.current = false;
       setSubmitError(
@@ -153,11 +270,12 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
     }
   }, [
     orderedQuestions,
+    initialDurationSeconds,
+    isPracticeMode,
     isPreviewMode,
+    onPracticeComplete,
     onSubmitResult,
-    exam.id,
-    exam.title,
-    exam.accessUids,
+    exam,
     variant,
     studentName,
     studentNis,
@@ -215,8 +333,27 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
   };
 
   if (submittedSummary) {
+    const shouldShowReview =
+      showAnswerReview ||
+      isPracticeMode ||
+      (!submittedSummary.hasEssay && exam.examType === 'UH');
+
+    const isPassed = submittedSummary.finalScoreWithoutEssay >= 75;
+    const reviewItems = orderedQuestions
+      .map((q, idx) => ({
+        q,
+        idx,
+        ans: answers[q.id],
+        status: evaluateQuestionStatus(q, answers[q.id]),
+      }))
+      .filter((item) => {
+        if (reviewFilter === 'wrong') return item.status === 'wrong' || item.status === 'unanswered';
+        if (reviewFilter === 'correct') return item.status === 'correct';
+        return true;
+      });
+
     return (
-      <div className="max-w-2xl mx-auto py-6">
+      <div className="max-w-4xl mx-auto py-4 sm:py-6 space-y-6">
         <div className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-lg space-y-6 text-center">
           <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-emerald-700 to-amber-500 text-white flex items-center justify-center mx-auto shadow-md">
             <CheckCircle2 className="w-8 h-8" />
@@ -224,26 +361,39 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
 
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-              {isPreviewMode ? 'Pratinjau Ujian Online Selesai' : 'Ujian Berhasil Dikumpulkan'}
+              {isPracticeMode
+                ? 'Ulangan Harian PG Otomatis · Selesai'
+                : isPreviewMode
+                  ? 'Pratinjau Ujian Online Selesai'
+                  : 'Ujian Berhasil Dikumpulkan'}
             </p>
             <h2 className="mt-1 font-display font-extrabold text-2xl text-slate-900 dark:text-white">
               {exam.title} (Paket {variant})
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              {studentName} · NIS {studentNis} · {className}
+              {studentName} · NIS {studentNis} · {className} · {exam.mapel}
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-left">
             <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-4">
               <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                Skor Soal Objektif
+                Jawaban Benar
               </p>
               <p className="mt-1 font-display font-extrabold text-2xl text-emerald-900 dark:text-white tabular-nums">
-                {submittedSummary.autoScore}{' '}
+                {submittedSummary.correctCount}{' '}
                 <span className="text-sm font-semibold text-slate-500">
-                  / {submittedSummary.maxObjectiveScore}
+                  / {orderedQuestions.length}
                 </span>
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/70 dark:bg-rose-950/30 p-4">
+              <p className="text-xs font-semibold text-rose-800 dark:text-rose-300">
+                Salah / Kosong
+              </p>
+              <p className="mt-1 font-display font-extrabold text-2xl text-rose-800 dark:text-rose-200 tabular-nums">
+                {submittedSummary.wrongCount + submittedSummary.unansweredCount}
               </p>
             </div>
 
@@ -253,18 +403,20 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
               </p>
               <p className="mt-1 font-display font-bold text-sm text-amber-950 dark:text-amber-100">
                 {submittedSummary.hasEssay
-                  ? 'Menunggu Koreksi Uraian oleh Guru'
-                  : 'Selesai Dinilai Otomatis'}
+                  ? 'Menunggu Koreksi Uraian'
+                  : isPassed
+                    ? 'Tuntas (≥ 75)'
+                    : 'Perlu Latihan (< 75)'}
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800/60 p-4">
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                {submittedSummary.hasEssay ? 'Skor Sementara (Maks)' : 'Nilai Akhir'}
+            <div className="rounded-xl border border-emerald-600/30 dark:border-emerald-700/60 bg-gradient-to-br from-emerald-50 to-amber-50/60 dark:from-emerald-950/50 dark:to-amber-950/30 p-4">
+              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {submittedSummary.hasEssay ? 'Skor Sementara' : 'Nilai Akhir'}
               </p>
-              <p className="mt-1 font-display font-extrabold text-2xl text-slate-900 dark:text-white tabular-nums">
+              <p className="mt-1 font-display font-extrabold text-3xl text-emerald-800 dark:text-emerald-200 tabular-nums">
                 {submittedSummary.hasEssay
-                  ? `${submittedSummary.autoScore} / ${submittedSummary.maxTotalScore}`
+                  ? `${submittedSummary.autoScore}/${submittedSummary.maxTotalScore}`
                   : submittedSummary.finalScoreWithoutEssay}
               </p>
             </div>
@@ -280,14 +432,187 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onCancel}
-            className="min-h-[46px] px-6 rounded-xl bg-gradient-to-r from-emerald-700 to-amber-600 text-white font-bold text-sm shadow-md hover:brightness-105"
-          >
-            Kembali ke Daftar Ujian
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            {onGenerateAnother && (
+              <button
+                type="button"
+                onClick={onGenerateAnother}
+                className="min-h-[46px] px-5 rounded-xl border border-emerald-700/30 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 font-bold text-sm hover:bg-emerald-100 dark:hover:bg-emerald-950/70 inline-flex items-center gap-2 whitespace-nowrap"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Buat Soal UH PG Baru</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCancel}
+              className="min-h-[46px] px-6 rounded-xl bg-gradient-to-r from-emerald-700 to-amber-600 text-white font-bold text-sm shadow-md hover:brightness-105 whitespace-nowrap"
+            >
+              Kembali ke Daftar Ujian
+            </button>
+          </div>
         </div>
+
+        {/* Review Kunci Jawaban & Pembahasan */}
+        {shouldShowReview && (
+          <section className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center">
+                  <BookOpenCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-bold text-base text-slate-900 dark:text-white">
+                    Review Jawaban &amp; Pembahasan
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Pelajari kunci jawaban dan penjelasan setiap nomor untuk meningkatkan penguasaan materi
+                  </p>
+                </div>
+              </div>
+
+              <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-[#FAFAF7] dark:bg-slate-800 p-1">
+                {(
+                  [
+                    { id: 'all', label: `Semua (${orderedQuestions.length})` },
+                    {
+                      id: 'wrong',
+                      label: `Salah (${submittedSummary.wrongCount + submittedSummary.unansweredCount})`,
+                    },
+                    { id: 'correct', label: `Benar (${submittedSummary.correctCount})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setReviewFilter(tab.id)}
+                    className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+                      reviewFilter === tab.id
+                        ? 'bg-emerald-700 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-emerald-700'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {reviewItems.length === 0 ? (
+              <p className="text-sm text-center text-slate-500 dark:text-slate-400 py-6">
+                Tidak ada soal pada kategori filter ini.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                {reviewItems.map(({ q, idx, ans, status }) => {
+                  const chosenIdx = ans?.selectedIndex;
+                  return (
+                    <article
+                      key={q.id}
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        status === 'correct'
+                          ? 'border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/30 dark:bg-emerald-950/15'
+                          : 'border-rose-200 dark:border-rose-900/50 bg-rose-50/30 dark:bg-rose-950/15'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white font-mono text-xs font-bold">
+                            No. {idx + 1}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                            {q.level}
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-xs font-bold ${
+                            status === 'correct'
+                              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-300'
+                          }`}
+                        >
+                          {status === 'correct' ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Benar</span>
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>{status === 'unanswered' ? 'Tidak Dijawab' : 'Kurang Tepat'}</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
+
+                      <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-line">
+                        {q.prompt}
+                      </p>
+
+                      {q.type === 'PG' && q.options && (
+                        <div className="space-y-1.5">
+                          {q.options.map((opt, optIdx) => {
+                            const isCorrectOpt = optIdx === q.correctOptionIndex;
+                            const isChosenOpt = optIdx === chosenIdx;
+                            let optClass =
+                              'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300';
+                            if (isCorrectOpt) {
+                              optClass =
+                                'border-emerald-500 bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 font-semibold';
+                            } else if (isChosenOpt && !isCorrectOpt) {
+                              optClass =
+                                'border-rose-400 bg-rose-100/80 dark:bg-rose-950/60 text-rose-900 dark:text-rose-200 font-semibold';
+                            }
+                            return (
+                              <div
+                                key={optIdx}
+                                className={`px-3 py-2 rounded-lg border text-xs sm:text-sm flex items-start justify-between gap-2 ${optClass}`}
+                              >
+                                <div className="flex items-start gap-2">
+                                  <span className="font-mono font-bold shrink-0">
+                                    {letters[optIdx] || optIdx + 1}.
+                                  </span>
+                                  <span>{opt}</span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {isChosenOpt && (
+                                    <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[10px] font-bold">
+                                      Jawabanmu
+                                    </span>
+                                  )}
+                                  {isCorrectOpt && (
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold">
+                                      Kunci
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {q.type !== 'PG' && (
+                        <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                          Kunci Jawaban: {formatAnswerKeyText(q)}
+                        </p>
+                      )}
+
+                      {q.explanation && (
+                        <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 p-3 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                            Pembahasan:{' '}
+                          </span>
+                          {q.explanation}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     );
   }
@@ -312,53 +637,96 @@ export const OnlineExamTaker: React.FC<OnlineExamTakerProps> = ({
   const currentAnswer = answers[activeQuestion.id] || {};
   const isFlagged = flaggedIds.has(activeQuestion.id);
   const lowTime = secondsLeft <= 300;
+  const progressPercent =
+    orderedQuestions.length > 0
+      ? Math.round((answeredCount / orderedQuestions.length) * 100)
+      : 0;
 
   return (
     <div className="space-y-5">
       {/* Top Sticky Exam Bar */}
-      <header className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-4 sm:p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold">
-              PAKET {variant}
-            </span>
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {EXAM_TYPE_LABELS[exam.examType] || exam.examType}
-            </span>
-            {isPreviewMode && (
-              <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold">
-                Mode Pratinjau Guru
+      <header className="rounded-2xl border border-emerald-950/10 dark:border-white/10 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md p-4 sm:p-5 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold">
+                PAKET {variant}
               </span>
-            )}
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                {EXAM_TYPE_LABELS[exam.examType] || exam.examType}
+              </span>
+              {isPracticeMode && (
+                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-700 text-white text-xs font-bold">
+                  Ulangan Harian PG Mandiri
+                </span>
+              )}
+              {isPreviewMode && !isPracticeMode && (
+                <span className="px-2.5 py-0.5 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold">
+                  Mode Pratinjau Guru
+                </span>
+              )}
+            </div>
+            <h2 className="mt-1 font-display font-extrabold text-base sm:text-lg text-slate-900 dark:text-white truncate">
+              {exam.title} · {exam.mapel}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Peserta: <strong className="text-slate-700 dark:text-slate-200">{studentName}</strong> ({studentNis})
+            </p>
           </div>
-          <h2 className="mt-1 font-display font-extrabold text-base sm:text-lg text-slate-900 dark:text-white truncate">
-            {exam.title} · {exam.mapel}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Peserta: <strong className="text-slate-700 dark:text-slate-200">{studentName}</strong> ({studentNis})
-          </p>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={buildSupportWhatsAppUrl({
+                userName: studentName,
+                roleLabel: `Peserta Ujian (${paket})`,
+                context: `Ujian Online: ${exam.title} (${exam.mapel})`,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Ada gangguan saat ujian? Hubungi WhatsApp ${SUPPORT_WHATSAPP_DISPLAY}`}
+              className="min-h-[44px] px-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Headphones className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Gangguan? WA {SUPPORT_WHATSAPP_DISPLAY}</span>
+              <span className="sm:hidden">WA Bantuan</span>
+            </a>
+
+            <div
+              className={`min-h-[44px] px-4 py-2 rounded-xl border font-mono font-extrabold text-base flex items-center gap-2 tabular-nums ${
+                lowTime
+                  ? 'border-rose-400 bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:border-rose-700 dark:text-rose-200 ring-2 ring-rose-500/20'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>{formatClock(secondsLeft)}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={onCancel}
+              className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Keluar</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div
-            className={`min-h-[44px] px-4 py-2 rounded-xl border font-mono font-extrabold text-base flex items-center gap-2 tabular-nums ${
-              lowTime
-                ? 'border-rose-400 bg-rose-50 text-rose-800 dark:bg-rose-950/60 dark:border-rose-700 dark:text-rose-200 ring-2 ring-rose-500/20'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
-            }`}
-          >
-            <Clock className="w-4 h-4 shrink-0" />
-            <span>{formatClock(secondsLeft)}</span>
+        {/* Progress Bar */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <span>Progres Pengerjaan</span>
+            <span className="font-mono text-emerald-700 dark:text-emerald-400">
+              {answeredCount}/{orderedQuestions.length} terjawab ({progressPercent}%)
+            </span>
           </div>
-
-          <button
-            type="button"
-            onClick={onCancel}
-            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5"
-          >
-            <X className="w-4 h-4" />
-            <span className="hidden sm:inline">Keluar</span>
-          </button>
+          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-amber-500 transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
         </div>
       </header>
 

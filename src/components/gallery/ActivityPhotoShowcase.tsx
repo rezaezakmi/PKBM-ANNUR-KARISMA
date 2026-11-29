@@ -17,6 +17,7 @@ import { ActivityGalleryPhoto } from '../../types/siakad';
 interface ActivityPhotoShowcaseProps {
   photos: ActivityGalleryPhoto[];
   variant?: 'login' | 'dashboard';
+  schoolName?: string;
   canManage?: boolean;
   onManagePhotos?: () => void;
 }
@@ -198,6 +199,7 @@ function buildSlideVariants(effect: ConcreteEffect, reducedMotion: boolean) {
 export const ActivityPhotoShowcase: React.FC<ActivityPhotoShowcaseProps> = ({
   photos,
   variant = 'dashboard',
+  schoolName = 'PKBM',
   canManage = false,
   onManagePhotos,
 }) => {
@@ -347,7 +349,7 @@ export const ActivityPhotoShowcase: React.FC<ActivityPhotoShowcaseProps> = ({
                   : 'text-lg sm:text-xl text-slate-900 dark:text-white'
               }`}
             >
-              Kegiatan Belajar Mengajar PKBM Annur Karisma
+              Kegiatan Belajar Mengajar {schoolName}
             </h3>
           </div>
 

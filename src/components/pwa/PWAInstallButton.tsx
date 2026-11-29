@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { resolveSchoolLogo } from '../../assets/branding';
+import { InstitutionId } from '../../lib/institution';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { useToast } from '../../context/ToastContext';
 import { MotionModal } from '../ui/MotionPrimitives';
@@ -18,12 +19,16 @@ interface PWAInstallButtonProps {
   variant?: 'header' | 'sidebar' | 'banner';
   collapsed?: boolean;
   logoUrl?: string;
+  schoolName?: string;
+  institutionId?: InstitutionId;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
   collapsed = false,
   logoUrl,
+  schoolName = 'PKBM',
+  institutionId,
 }) => {
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
   const { showToast } = useToast();
@@ -159,8 +164,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-center gap-3">
               <div className="w-12 h-12 rounded-2xl border border-emerald-500/25 bg-[#FAFAF7] p-1.5 shadow-sm shrink-0 flex items-center justify-center">
                 <img
-                  src={resolveSchoolLogo(logoUrl)}
-                  alt="Ikon SIAKAD PKBM Annur Karisma"
+                  src={resolveSchoolLogo(logoUrl, institutionId)}
+                  alt={`Ikon SIAKAD ${schoolName}`}
                   className="w-full h-full object-contain"
                 />
               </div>
@@ -188,7 +193,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           </div>
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Pasang <strong>SIAKAD PKBM ANNUR KARISMA</strong> langsung ke HP Anda agar tampil layar penuh tanpa bilah browser, lebih ringan, dan selalu otomatis terbarui.
+            Pasang <strong>SIAKAD {schoolName}</strong> langsung ke HP Anda agar tampil layar penuh tanpa bilah browser, lebih ringan, dan selalu otomatis terbarui.
           </p>
 
           {/* Platform Switcher */}

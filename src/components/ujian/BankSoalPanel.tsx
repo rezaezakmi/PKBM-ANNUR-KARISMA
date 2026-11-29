@@ -72,7 +72,7 @@ export const BankSoalPanel: React.FC<BankSoalPanelProps> = ({
           <div>
             <h3 className="font-display font-extrabold text-lg text-slate-900 dark:text-white flex items-center gap-2">
               <Database className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
-              <span>Bank Soal PKBM Annur Karisma</span>
+              <span>Bank Soal Lembaga</span>
             </h3>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
               Pilih butir soal tervalidasi lintas mapel dan level kognitif untuk ditambahkan ke ujian aktif.
